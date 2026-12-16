@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <b>Ultra-lightweight native Rust computer-use MCP engine — built &amp; optimized for Antigravity, also compatible with OpenAI Codex CLI &amp; its models.</b>
+  <b>Ultra-lightweight native Rust computer-use MCP engine — built &amp; optimized for Antigravity, also compatible with OpenAI Codex CLI &amp; OpenCode.</b>
 </p>
 
 <p align="center">
@@ -91,55 +91,112 @@ Measured on the same live SQL Server Management Studio workflow (`New Query` →
 - `clipboard` — Native Win32 UTF-16 clipboard `get` / `set`.
 - `status` — Display scaling, capture backend, UIA readiness, and kill-switch state.
 
-## Quick Install (10 Seconds — No Rust or Admin Required)
+## Quick Install by Agent (10 Seconds — No Rust or Admin Required)
 
-Pick whichever method you prefer:
+Orbiter is **designed and optimized for Antigravity**, and works natively over Stdio MCP with **OpenAI Codex CLI** and **OpenCode**.
 
-### Option 1 — One-line PowerShell (Windows)
+---
+
+### 1. Antigravity *(Recommended & Optimized)*
+Includes the native plugin (`~/.gemini/config/plugins/orbiter/`), auto 50/50 `split_view`, `SKILL.md` batching playbook, and target-only token cropping.
+
+**One-line install:**
 ```powershell
 irm https://raw.githubusercontent.com/ZeroSkere/orbiter/main/install.ps1 | iex
 ```
+*(or with Node.js 18+: `npx -y github:ZeroSkere/orbiter`)*
 
-### Option 2 — One-line `npx` (Node.js 18+)
-```bash
-# Antigravity (auto-detects Codex CLI if installed)
-npx -y github:ZeroSkere/orbiter
-
-# Force-register for OpenAI Codex CLI (~/.codex/config.toml)
-npx -y github:ZeroSkere/orbiter --codex
-```
-
-### Option 3 — Copy & Paste into Antigravity or Codex CLI
-Just paste this prompt directly into any Antigravity (or Codex) chat:
-
+**Or paste this prompt directly into Antigravity:**
 > ```text
 > Install Orbiter (https://github.com/ZeroSkere/orbiter) as my Windows computer-use MCP plugin by running:
 > irm https://raw.githubusercontent.com/ZeroSkere/orbiter/main/install.ps1 | iex
-> Then verify it with orbiter doctor and let me know when it's ready.
+> Then verify it with orbiter doctor and tell me when to reload MCP Servers.
 > ```
 
-After installing:
-- **Antigravity *(recommended & optimized)***: Open a new chat (or reload **Additional Options (...) > MCP Servers**) for the full native experience (auto 50/50 `split_view`, `SKILL.md` batching playbook, and low-token target cropping).
-- **OpenAI Codex CLI *(compatible with GPT-5 / o3 / codex models)***: The installer automatically adds `[mcp_servers.orbiter]` to `~/.codex/config.toml` (or run `codex mcp add orbiter -- "$env:USERPROFILE/.gemini/config/plugins/orbiter/bin/orbiter.exe" mcp`). Tip: in Codex, you can pass `chat_query: "WindowsTerminal"` or `"Code"` to `split_view`.
+Then open a new chat (or reload **Additional Options (...) > MCP Servers**).
+
+---
+
+### 2. OpenAI Codex CLI *(GPT-5 / o3 / codex models)*
+Automatically downloads `orbiter.exe` and registers `[mcp_servers.orbiter]` in `~/.codex/config.toml`.
+
+**One-line install:**
+```bash
+npx -y github:ZeroSkere/orbiter --codex
+```
+*(or run `irm https://raw.githubusercontent.com/ZeroSkere/orbiter/main/install.ps1 | iex`, which auto-detects `~/.codex`)*
+
+**Or paste this prompt directly into Codex CLI:**
+> ```text
+> Install Orbiter (https://github.com/ZeroSkere/orbiter) as my Windows computer-use MCP server by running:
+> npx -y github:ZeroSkere/orbiter --codex
+> Verify ~/.codex/config.toml has [mcp_servers.orbiter] and run orbiter doctor.
+> ```
 
 <details>
-<summary>Manual / Build from Source</summary>
+<summary>Manual ~/.codex/config.toml snippet</summary>
+
+```toml
+[mcp_servers.orbiter]
+command = "C:/Users/<YOU>/.gemini/config/plugins/orbiter/bin/orbiter.exe"
+args = ["mcp", "--max-width", "1280"]
+```
+
+*(Tip: in Codex CLI, pass `chat_query: "WindowsTerminal"` or `"Code"` to `split_view` to snap your terminal/editor on the left and the target app on the right.)*
+
+</details>
+
+---
+
+### 3. OpenCode *(Any model configured in OpenCode)*
+Automatically downloads `orbiter.exe` and registers `mcp.orbiter` in `~/.config/opencode/opencode.json`.
+
+**One-line install:**
+```bash
+npx -y github:ZeroSkere/orbiter --opencode
+```
+*(or run `irm https://raw.githubusercontent.com/ZeroSkere/orbiter/main/install.ps1 | iex`, which auto-detects `~/.config/opencode`)*
+
+**Or paste this prompt directly into OpenCode:**
+> ```text
+> Install Orbiter (https://github.com/ZeroSkere/orbiter) as my Windows computer-use MCP server by running:
+> npx -y github:ZeroSkere/orbiter --opencode
+> Verify ~/.config/opencode/opencode.json has mcp.orbiter enabled and run orbiter doctor.
+> ```
+
+<details>
+<summary>Manual ~/.config/opencode/opencode.json snippet</summary>
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "orbiter": {
+      "type": "local",
+      "command": [
+        "C:/Users/<YOU>/.gemini/config/plugins/orbiter/bin/orbiter.exe",
+        "mcp",
+        "--max-width",
+        "1280"
+      ],
+      "enabled": true
+    }
+  }
+}
+```
+
+</details>
+
+---
+
+<details>
+<summary>Build from Source (Rust)</summary>
 
 1. Build `orbiter.exe` (or download from [Releases](https://github.com/ZeroSkere/orbiter/releases)):
    ```powershell
    cargo build --release
    ```
-2. Copy `antigravity-plugin/` and `target/release/orbiter.exe` into `~/.gemini/config/plugins/orbiter/` and point `mcp_config.json` to your `orbiter.exe` path:
-   ```json
-   {
-     "mcpServers": {
-       "orbiter": {
-         "command": "C:/Users/<YOU>/.gemini/config/plugins/orbiter/bin/orbiter.exe",
-         "args": ["mcp", "--max-width", "1280"]
-       }
-     }
-   }
-   ```
+2. Copy `antigravity-plugin/` and `target/release/orbiter.exe` into `~/.gemini/config/plugins/orbiter/` and point `mcp_config.json` to your `orbiter.exe` path.
 
 </details>
 
