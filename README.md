@@ -13,6 +13,10 @@
   <b>Ultra-lightweight native Rust computer-use MCP engine built exclusively for Antigravity.</b>
 </p>
 
+<p align="center">
+  <b>English</b> · <a href="README.es.md">Español</a>
+</p>
+
 Inspired by **Claude Computer Use** (scaled logical grid, batched action loops, precision region zoom) and **OpenAI Skydive / Freefall** (GPU capture, frame change detection, scoped UI Automation, `Esc × 2` hardware kill-switch, password field protection) — compiled into a single **~1.8 MB** Windows executable with **zero Python, Node.js, or Electron overhead**.
 
 ## Measured Performance (Windows x64, 1440×900 → 1280×800 JPEG)
