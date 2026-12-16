@@ -1,6 +1,17 @@
-# Orbiter
+<p align="center">
+  <img src="assets/orbiter-banner.jpg" alt="Orbiter — Rust Computer-Use MCP Engine for Antigravity" width="760">
+</p>
 
-**Ultra-lightweight native Rust computer-use MCP engine built exclusively for [Antigravity](https://antigravity.google).**
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Rust-native%201.8%20MB-F97316?logo=rust&logoColor=white" alt="Rust 1.8 MB">
+  <img src="https://img.shields.io/badge/Windows-x64%20DXGI%20%2B%20UIA-0078D4?logo=windows&logoColor=white" alt="Windows x64">
+  <img src="https://img.shields.io/badge/MCP-Stdio%20JSON--RPC%202.0-111827" alt="MCP Stdio">
+</p>
+
+<p align="center">
+  <b>Ultra-lightweight native Rust computer-use MCP engine built exclusively for Antigravity.</b>
+</p>
 
 Inspired by **Claude Computer Use** (scaled logical grid, batched action loops, precision region zoom) and **OpenAI Skydive / Freefall** (GPU capture, frame change detection, scoped UI Automation, `Esc × 2` hardware kill-switch, password field protection) — compiled into a single **~1.8 MB** Windows executable with **zero Python, Node.js, or Electron overhead**.
 
