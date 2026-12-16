@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <b>Motor nativo de computer-use en Rust ultraligero, creado exclusivamente para Antigravity.</b>
+  <b>Motor nativo de computer-use en Rust ultraligero — optimizado para Antigravity y compatible con OpenAI Codex CLI y sus modelos.</b>
 </p>
 
 <p align="center">
@@ -102,11 +102,15 @@ irm https://raw.githubusercontent.com/ZeroSkere/orbiter/main/install.ps1 | iex
 
 ### Opción 2 — Una línea con `npx` (Node.js 18+)
 ```bash
+# Antigravity (detecta Codex CLI automáticamente si está instalado)
 npx -y github:ZeroSkere/orbiter
+
+# Forzar registro también en OpenAI Codex CLI (~/.codex/config.toml)
+npx -y github:ZeroSkere/orbiter --codex
 ```
 
-### Opción 3 — Copiar y pegar en Antigravity
-Solo pega este prompt directamente en cualquier chat de Antigravity:
+### Opción 3 — Copiar y pegar en Antigravity o Codex CLI
+Solo pega este prompt directamente en cualquier chat de Antigravity (o Codex):
 
 > ```text
 > Instala Orbiter (https://github.com/ZeroSkere/orbiter) como mi plugin MCP de computer-use en Windows ejecutando:
@@ -114,7 +118,9 @@ Solo pega este prompt directamente en cualquier chat de Antigravity:
 > Luego verifícalo con orbiter doctor y avísame cuando quede listo.
 > ```
 
-Al terminar, abre un chat nuevo en Antigravity (o recarga en **Additional Options (...) > MCP Servers**) y `orbiter` quedará activo automáticamente.
+Al terminar:
+- **Antigravity *(recomendado y optimizado)***: Abre un chat nuevo (o recarga en **Additional Options (...) > MCP Servers**) para la experiencia completa (`split_view` automático 50/50, `SKILL.md` optimizado y recorte inteligente de tokens).
+- **OpenAI Codex CLI *(compatible con modelos GPT-5 / o3 / codex)***: El instalador registra automáticamente `[mcp_servers.orbiter]` en `~/.codex/config.toml` (o ejecuta `codex mcp add orbiter -- "$env:USERPROFILE/.gemini/config/plugins/orbiter/bin/orbiter.exe" mcp`). Tip: en Codex puedes pasar `chat_query: "WindowsTerminal"` o `"Code"` en `split_view`.
 
 <details>
 <summary>Instalación Manual / Compilar desde el código fuente</summary>

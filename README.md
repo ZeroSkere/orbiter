@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <b>Ultra-lightweight native Rust computer-use MCP engine built exclusively for Antigravity.</b>
+  <b>Ultra-lightweight native Rust computer-use MCP engine — built &amp; optimized for Antigravity, also compatible with OpenAI Codex CLI &amp; its models.</b>
 </p>
 
 <p align="center">
@@ -102,11 +102,15 @@ irm https://raw.githubusercontent.com/ZeroSkere/orbiter/main/install.ps1 | iex
 
 ### Option 2 — One-line `npx` (Node.js 18+)
 ```bash
+# Antigravity (auto-detects Codex CLI if installed)
 npx -y github:ZeroSkere/orbiter
+
+# Force-register for OpenAI Codex CLI (~/.codex/config.toml)
+npx -y github:ZeroSkere/orbiter --codex
 ```
 
-### Option 3 — Copy & Paste into Antigravity
-Just paste this prompt directly into any Antigravity chat:
+### Option 3 — Copy & Paste into Antigravity or Codex CLI
+Just paste this prompt directly into any Antigravity (or Codex) chat:
 
 > ```text
 > Install Orbiter (https://github.com/ZeroSkere/orbiter) as my Windows computer-use MCP plugin by running:
@@ -114,7 +118,9 @@ Just paste this prompt directly into any Antigravity chat:
 > Then verify it with orbiter doctor and let me know when it's ready.
 > ```
 
-After installing, open a new Antigravity chat (or reload **Additional Options (...) > MCP Servers**) and `orbiter` will be active automatically.
+After installing:
+- **Antigravity *(recommended & optimized)***: Open a new chat (or reload **Additional Options (...) > MCP Servers**) for the full native experience (auto 50/50 `split_view`, `SKILL.md` batching playbook, and low-token target cropping).
+- **OpenAI Codex CLI *(compatible with GPT-5 / o3 / codex models)***: The installer automatically adds `[mcp_servers.orbiter]` to `~/.codex/config.toml` (or run `codex mcp add orbiter -- "$env:USERPROFILE/.gemini/config/plugins/orbiter/bin/orbiter.exe" mcp`). Tip: in Codex, you can pass `chat_query: "WindowsTerminal"` or `"Code"` to `split_view`.
 
 <details>
 <summary>Manual / Build from Source</summary>
