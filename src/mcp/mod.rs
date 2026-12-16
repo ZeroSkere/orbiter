@@ -1,0 +1,730 @@
+use crate::capture::{CaptureEngine, LogicalRect};
+use crate::input::{self, MouseButton};
+use crate::safety::KillSwitch;
+use crate::uia::UiaEngine;
+use anyhow::{anyhow, Result};
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const PROTOCOL_VERSION: &str = "2024-11-05";
+
+pub struct OrbiterState {
+    pub capture: CaptureEngine,
+    pub uia: UiaEngine,
+    pub kill_switch: KillSwitch,
+}
+
+impl OrbiterState {
+    pub fn new(max_width: u32) -> Self {
+        input::init_dpi_awareness();
+        Self {
+            capture: CaptureEngine::new(max_width),
+            uia: UiaEngine::new(),
+            kill_switch: KillSwitch::start(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct JsonRpcRequest {
+    #[allow(dead_code)]
+    jsonrpc: Option<String>,
+    id: Option<Value>,
+    method: String,
+    #[serde(default)]
+    params: Value,
+}
+
+#[derive(Debug, Serialize)]
+struct JsonRpcResponse {
+    jsonrpc: &'static str,
+    id: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<JsonRpcError>,
+}
+
+#[derive(Debug, Serialize)]
+struct JsonRpcError {
+    code: i32,
+    message: String,
+}
+
+pub fn run_stdio_server(max_width: u32) -> Result<()> {
+    let mut state = OrbiterState::new(max_width);
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let reader = BufReader::new(stdin.lock());
+    let mut writer = BufWriter::new(stdout.lock());
+
+    for line in reader.lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        let req: JsonRpcRequest = match serde_json::from_str(trimmed) {
+            Ok(r) => r,
+            Err(e) => {
+                let err_resp = JsonRpcResponse {
+                    jsonrpc: "2.0",
+                    id: Value::Null,
+                    result: None,
+                    error: Some(JsonRpcError {
+                        code: -32700,
+                        message: format!("Parse error: {e}"),
+                    }),
+                };
+                write_response(&mut writer, &err_resp)?;
+                continue;
+            }
+        };
+
+        // Notifications (no id) do not expect a response
+        let Some(id) = req.id else {
+            continue;
+        };
+
+        let resp = match handle_request(&mut state, &req.method, req.params) {
+            Ok(val) => JsonRpcResponse {
+                jsonrpc: "2.0",
+                id,
+                result: Some(val),
+                error: None,
+            },
+            Err(e) => JsonRpcResponse {
+                jsonrpc: "2.0",
+                id,
+                result: None,
+                error: Some(JsonRpcError {
+                    code: -32603,
+                    message: e.to_string(),
+                }),
+            },
+        };
+        write_response(&mut writer, &resp)?;
+    }
+
+    Ok(())
+}
+
+fn write_response(writer: &mut BufWriter<io::StdoutLock<'_>>, resp: &JsonRpcResponse) -> Result<()> {
+    serde_json::to_writer(&mut *writer, resp)?;
+    writer.write_all(b"\n")?;
+    writer.flush()?;
+    Ok(())
+}
+
+fn handle_request(state: &mut OrbiterState, method: &str, params: Value) -> Result<Value> {
+    match method {
+        "initialize" => Ok(json!({
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {
+                "tools": {}
+            },
+            "serverInfo": {
+                "name": "orbiter",
+                "version": env!("CARGO_PKG_VERSION")
+            },
+            "instructions": "Orbiter is an ultra-low-latency native Rust computer-use engine built exclusively for Antigravity. Prefer batching multi-step interactions inside a single `act` call (with observe_after=true) to minimize LLM round-trips. Use `observe` with `som: true` or `ui_map` for zero-guesswork element clicking by element_id. Press Esc twice at any time to abort."
+        })),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({ "tools": tool_definitions() })),
+        "tools/call" => {
+            let name = params
+                .get("name")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow!("missing tool name"))?;
+            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            match dispatch_tool(state, name, args) {
+                Ok(content) => Ok(json!({
+                    "content": content,
+                    "isError": false
+                })),
+                Err(e) => Ok(json!({
+                    "content": [{ "type": "text", "text": format!("error: {e}") }],
+                    "isError": true
+                })),
+            }
+        }
+        other => Err(anyhow!("method not found: {other}")),
+    }
+}
+
+fn tool_definitions() -> Value {
+    json!([
+        {
+            "name": "observe",
+            "description": "Fast GPU/GDI screen capture (scaled to <=1280px logical grid, JPEG) with optional region zoom crop, Set-of-Marks ([1]..[N]) numbered overlay, and foreground UI element map.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "region": {
+                        "type": "object",
+                        "description": "Optional logical [x,y,width,height] crop for high-resolution zoom inspection.",
+                        "properties": {
+                            "x": { "type": "integer" },
+                            "y": { "type": "integer" },
+                            "width": { "type": "integer" },
+                            "height": { "type": "integer" }
+                        },
+                        "required": ["x", "y", "width", "height"]
+                    },
+                    "quality": { "type": "integer", "description": "JPEG quality 40-95 (default 78)." },
+                    "som": { "type": "boolean", "description": "Draw numbered Set-of-Marks overlays [1]..[N] for interactive controls in the active window (default false)." },
+                    "ui_map": { "type": "boolean", "description": "Include compact interactive UI element table in the text response (default false; auto-true when som=true)." }
+                }
+            }
+        },
+        {
+            "name": "act",
+            "description": "Execute a fast atomic batch of desktop actions in a single tool call (click, double_click, right_click, move, drag, scroll, type, key, hotkey, wait_change, sleep) and optionally return the post-action screenshot immediately.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "actions": {
+                        "type": "array",
+                        "description": "Ordered list of actions to execute sequentially.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "type": {
+                                    "type": "string",
+                                    "enum": ["click", "double_click", "right_click", "move", "drag", "scroll", "type", "key", "hotkey", "wait_change", "sleep"]
+                                },
+                                "x": { "type": "integer", "description": "Logical X coordinate." },
+                                "y": { "type": "integer", "description": "Logical Y coordinate." },
+                                "element_id": { "type": "integer", "description": "Element ID from the latest ui_map or observe(som=true)." },
+                                "from_x": { "type": "integer" },
+                                "from_y": { "type": "integer" },
+                                "to_x": { "type": "integer" },
+                                "to_y": { "type": "integer" },
+                                "dx": { "type": "integer", "description": "Horizontal scroll notches." },
+                                "dy": { "type": "integer", "description": "Vertical scroll notches (positive=up, negative=down)." },
+                                "text": { "type": "string", "description": "Text to type." },
+                                "via_clipboard": { "type": "boolean", "description": "Paste via native clipboard + Ctrl+V for instant bulk text." },
+                                "key": { "type": "string", "description": "Single key name (enter, tab, esc, backspace, up, down, f5, a, etc.)." },
+                                "keys": { "type": "array", "items": { "type": "string" }, "description": "Hotkey chord (e.g. [\"ctrl\", \"l\"])." },
+                                "timeout_ms": { "type": "integer", "description": "Max wait for wait_change (default 1500 ms)." },
+                                "ms": { "type": "integer", "description": "Duration for sleep (max 5000 ms)." }
+                            },
+                            "required": ["type"]
+                        }
+                    },
+                    "observe_after": { "type": "boolean", "description": "Capture and return a post-action screenshot in the same response (default true)." },
+                    "som_after": { "type": "boolean", "description": "Include Set-of-Marks overlay on the post-action screenshot (default false)." },
+                    "dry_run": { "type": "boolean", "description": "Simulate without injecting real input (default false)." }
+                },
+                "required": ["actions"]
+            }
+        },
+        {
+            "name": "windows",
+            "description": "List open windows, focus/minimize/maximize/restore/close/move_resize a window, or launch an application (<5ms Win32 API).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "focus", "minimize", "maximize", "restore", "close", "move_resize", "launch"]
+                    },
+                    "hwnd": { "type": "integer", "description": "Window handle from windows(action=list)." },
+                    "query": { "type": "string", "description": "Case-insensitive substring matching window title or process name." },
+                    "rect": { "type": "array", "items": { "type": "integer" }, "description": "[x, y, width, height] for move_resize." },
+                    "command": { "type": "string", "description": "Executable or command to launch (for action=launch)." },
+                    "args": { "type": "array", "items": { "type": "string" }, "description": "Arguments for action=launch." }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": "ui_map",
+            "description": "Fast scoped Windows UI Automation scan of interactive controls in the foreground (or target) window. Never reads password fields.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "hwnd": { "type": "integer", "description": "Optional target window handle (defaults to foreground window)." },
+                    "max_elements": { "type": "integer", "description": "Max controls to return (default 80, max 200)." },
+                    "max_depth": { "type": "integer", "description": "Max UIA tree depth (default 8, max 12)." }
+                }
+            }
+        },
+        {
+            "name": "clipboard",
+            "description": "Instant native Win32 clipboard read or write.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["get", "set"] },
+                    "text": { "type": "string", "description": "Text to copy when action=set." }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": "status",
+            "description": "Return Orbiter engine health, display resolution/scaling, active window, UIA readiness, and kill-switch state.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "reset_kill_switch": { "type": "boolean", "description": "Clear aborted kill-switch state." }
+                }
+            }
+        }
+    ])
+}
+
+fn dispatch_tool(state: &mut OrbiterState, name: &str, args: Value) -> Result<Vec<Value>> {
+    match name {
+        "observe" => tool_observe(state, args),
+        "act" => tool_act(state, args),
+        "windows" => tool_windows(args),
+        "ui_map" => tool_ui_map(state, args),
+        "clipboard" => tool_clipboard(args),
+        "status" => tool_status(state, args),
+        other => Err(anyhow!("unknown tool: {other}")),
+    }
+}
+
+fn tool_observe(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
+    let quality = args.get("quality").and_then(|v| v.as_u64()).unwrap_or(78) as u8;
+    let som = args.get("som").and_then(|v| v.as_bool()).unwrap_or(false);
+    let include_ui = args.get("ui_map").and_then(|v| v.as_bool()).unwrap_or(som);
+    let region: Option<LogicalRect> = args
+        .get("region")
+        .filter(|v| !v.is_null())
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()?;
+
+    let snap = if som || include_ui {
+        state.uia.scan(&state.capture, None, 80, 8).ok()
+    } else {
+        None
+    };
+
+    let som_tags = if som {
+        snap.as_ref().map(|s| s.to_som_tags()).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let cap = state.capture.capture_jpeg(region, quality, &som_tags)?;
+    let (cx_phys, cy_phys) = input::cursor_position();
+    let (cx, cy) = state.capture.physical_to_logical(cx_phys, cy_phys);
+    let fg = input::foreground_window_info();
+
+    let mut meta = json!({
+        "metrics": cap.metrics,
+        "cursor": { "x": cx, "y": cy },
+        "foreground": fg.map(|w| json!({ "hwnd": w.hwnd, "title": w.title, "process": w.process })),
+    });
+
+    if let Some(ref s) = snap {
+        meta["ui_map_text"] = Value::String(s.compact_text());
+    }
+
+    Ok(vec![
+        json!({
+            "type": "image",
+            "data": B64.encode(&cap.jpeg),
+            "mimeType": "image/jpeg"
+        }),
+        json!({
+            "type": "text",
+            "text": serde_json::to_string(&meta)?
+        }),
+    ])
+}
+
+#[derive(Debug, Deserialize)]
+struct ActionItem {
+    #[serde(rename = "type")]
+    kind: String,
+    x: Option<i32>,
+    y: Option<i32>,
+    element_id: Option<u32>,
+    from_x: Option<i32>,
+    from_y: Option<i32>,
+    to_x: Option<i32>,
+    to_y: Option<i32>,
+    dx: Option<i32>,
+    dy: Option<i32>,
+    text: Option<String>,
+    via_clipboard: Option<bool>,
+    key: Option<String>,
+    keys: Option<Vec<String>>,
+    timeout_ms: Option<u64>,
+    ms: Option<u64>,
+}
+
+fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
+    let actions: Vec<ActionItem> = serde_json::from_value(
+        args.get("actions")
+            .cloned()
+            .ok_or_else(|| anyhow!("missing actions array"))?,
+    )?;
+    let observe_after = args
+        .get("observe_after")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let som_after = args
+        .get("som_after")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let dry_run = args
+        .get("dry_run")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    state.kill_switch.reset();
+    let t_batch = Instant::now();
+    let mut executed = Vec::with_capacity(actions.len());
+    let mut aborted = false;
+
+    for (idx, act) in actions.iter().enumerate() {
+        if state.kill_switch.is_aborted() {
+            aborted = true;
+            break;
+        }
+
+        let step_desc = execute_single_action(state, act, dry_run)?;
+        executed.push(json!({ "step": idx + 1, "action": act.kind, "detail": step_desc }));
+    }
+
+    let batch_ms = (t_batch.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+
+    if aborted {
+        return Ok(vec![json!({
+            "type": "text",
+            "text": serde_json::to_string(&json!({
+                "status": "aborted_by_user",
+                "reason": "Esc pressed twice (kill-switch)",
+                "executed": executed,
+                "batch_ms": batch_ms
+            }))?
+        })]);
+    }
+
+    if !observe_after {
+        return Ok(vec![json!({
+            "type": "text",
+            "text": serde_json::to_string(&json!({
+                "status": "ok",
+                "dry_run": dry_run,
+                "executed": executed,
+                "batch_ms": batch_ms
+            }))?
+        })]);
+    }
+
+    // Small settle delay when real input occurred so UI paints the latest frame
+    if !dry_run && !actions.is_empty() {
+        thread::sleep(Duration::from_millis(60));
+    }
+
+    let snap = if som_after {
+        state.uia.scan(&state.capture, None, 80, 8).ok()
+    } else {
+        None
+    };
+    let som_tags = snap.as_ref().map(|s| s.to_som_tags()).unwrap_or_default();
+    let cap = state.capture.capture_jpeg(None, 78, &som_tags)?;
+    let (cx_phys, cy_phys) = input::cursor_position();
+    let (cx, cy) = state.capture.physical_to_logical(cx_phys, cy_phys);
+    let fg = input::foreground_window_info();
+
+    let mut summary = json!({
+        "status": "ok",
+        "dry_run": dry_run,
+        "batch_ms": batch_ms,
+        "executed_count": executed.len(),
+        "cursor": { "x": cx, "y": cy },
+        "foreground": fg.map(|w| json!({ "hwnd": w.hwnd, "title": w.title, "process": w.process })),
+        "capture_metrics": cap.metrics,
+    });
+    if let Some(ref s) = snap {
+        summary["ui_map_text"] = Value::String(s.compact_text());
+    }
+
+    Ok(vec![
+        json!({
+            "type": "image",
+            "data": B64.encode(&cap.jpeg),
+            "mimeType": "image/jpeg"
+        }),
+        json!({
+            "type": "text",
+            "text": serde_json::to_string(&summary)?
+        }),
+    ])
+}
+
+fn resolve_target_xy(state: &OrbiterState, act: &ActionItem) -> Result<(i32, i32)> {
+    if let Some(eid) = act.element_id {
+        let snap = state
+            .uia
+            .last_snapshot
+            .as_ref()
+            .ok_or_else(|| anyhow!("no cached ui_map; call ui_map or observe(som=true) first"))?;
+        let el = snap
+            .find_by_id(eid)
+            .ok_or_else(|| anyhow!("element_id {eid} not found in latest ui_map"))?;
+        return Ok((el.center_x, el.center_y));
+    }
+    match (act.x, act.y) {
+        (Some(x), Some(y)) => Ok((x, y)),
+        _ => Err(anyhow!("action '{}' requires (x, y) or element_id", act.kind)),
+    }
+}
+
+fn execute_single_action(state: &mut OrbiterState, act: &ActionItem, dry_run: bool) -> Result<String> {
+    match act.kind.as_str() {
+        "move" => {
+            let (lx, ly) = resolve_target_xy(state, act)?;
+            let (px, py) = state.capture.logical_to_physical(lx, ly);
+            if !dry_run {
+                input::mouse_move(px, py)?;
+            }
+            Ok(format!("move logical=({lx},{ly}) phys=({px},{py})"))
+        }
+        "click" | "double_click" | "right_click" => {
+            let (lx, ly) = resolve_target_xy(state, act)?;
+            let (px, py) = state.capture.logical_to_physical(lx, ly);
+            let (btn, clicks) = match act.kind.as_str() {
+                "double_click" => (MouseButton::Left, 2),
+                "right_click" => (MouseButton::Right, 1),
+                _ => (MouseButton::Left, 1),
+            };
+            if !dry_run {
+                input::mouse_click(px, py, btn, clicks)?;
+            }
+            Ok(format!("{} logical=({lx},{ly}) phys=({px},{py})", act.kind))
+        }
+        "drag" => {
+            let (fx, fy) = (
+                act.from_x.ok_or_else(|| anyhow!("drag requires from_x"))?,
+                act.from_y.ok_or_else(|| anyhow!("drag requires from_y"))?,
+            );
+            let (tx, ty) = (
+                act.to_x.ok_or_else(|| anyhow!("drag requires to_x"))?,
+                act.to_y.ok_or_else(|| anyhow!("drag requires to_y"))?,
+            );
+            let (pfx, pfy) = state.capture.logical_to_physical(fx, fy);
+            let (ptx, pty) = state.capture.logical_to_physical(tx, ty);
+            if !dry_run {
+                input::mouse_drag(pfx, pfy, ptx, pty, MouseButton::Left, 10)?;
+            }
+            Ok(format!("drag ({fx},{fy}) -> ({tx},{ty})"))
+        }
+        "scroll" => {
+            let dx = act.dx.unwrap_or(0);
+            let dy = act.dy.unwrap_or(-3);
+            let pos = match (act.x, act.y) {
+                (Some(x), Some(y)) => {
+                    let (px, py) = state.capture.logical_to_physical(x, y);
+                    (Some(px), Some(py))
+                }
+                _ => (None, None),
+            };
+            if !dry_run {
+                input::mouse_scroll(pos.0, pos.1, dx, dy)?;
+            }
+            Ok(format!("scroll dx={dx} dy={dy}"))
+        }
+        "type" => {
+            let text = act.text.as_deref().ok_or_else(|| anyhow!("type requires text"))?;
+            let use_clip = act.via_clipboard.unwrap_or(text.len() > 80);
+            if !dry_run {
+                if use_clip {
+                    input::clipboard_set(text)?;
+                    input::press_hotkey(&["ctrl".into(), "v".into()])?;
+                } else {
+                    input::type_text(text)?;
+                }
+            }
+            Ok(format!("type {} chars (clipboard={use_clip})", text.len()))
+        }
+        "key" => {
+            let k = act.key.as_deref().ok_or_else(|| anyhow!("key requires key"))?;
+            if !dry_run {
+                input::press_hotkey(&[k.to_string()])?;
+            }
+            Ok(format!("key {k}"))
+        }
+        "hotkey" => {
+            let keys = act.keys.as_ref().ok_or_else(|| anyhow!("hotkey requires keys"))?;
+            if !dry_run {
+                input::press_hotkey(keys)?;
+            }
+            Ok(format!("hotkey {}", keys.join("+")))
+        }
+        "wait_change" => {
+            let timeout = act.timeout_ms.unwrap_or(1500).min(8000);
+            if dry_run {
+                return Ok(format!("wait_change dry_run ({timeout}ms)"));
+            }
+            let base = state.capture.quick_frame_hash().unwrap_or(0);
+            let t0 = Instant::now();
+            while t0.elapsed() < Duration::from_millis(timeout) {
+                if state.kill_switch.is_aborted() {
+                    return Ok("wait_change aborted".into());
+                }
+                thread::sleep(Duration::from_millis(40));
+                if let Ok(h) = state.capture.quick_frame_hash() {
+                    if h != base {
+                        return Ok(format!(
+                            "screen changed after {}ms",
+                            t0.elapsed().as_millis()
+                        ));
+                    }
+                }
+            }
+            Ok(format!("wait_change timeout ({timeout}ms)"))
+        }
+        "sleep" => {
+            let ms = act.ms.unwrap_or(100).min(5000);
+            if !dry_run {
+                let mut left = ms;
+                while left > 0 {
+                    if state.kill_switch.is_aborted() {
+                        break;
+                    }
+                    let chunk = left.min(40);
+                    thread::sleep(Duration::from_millis(chunk));
+                    left -= chunk;
+                }
+            }
+            Ok(format!("sleep {ms}ms"))
+        }
+        other => Err(anyhow!("unsupported action type: {other}")),
+    }
+}
+
+fn tool_windows(args: Value) -> Result<Vec<Value>> {
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("missing action"))?;
+
+    let result = match action {
+        "list" => json!({ "windows": input::list_windows() }),
+        "launch" => {
+            let cmd = args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow!("launch requires command"))?;
+            let cmd_args: Vec<String> = args
+                .get("args")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let pid = input::launch_app(cmd, &cmd_args)?;
+            json!({ "status": "launched", "command": cmd, "pid": pid })
+        }
+        other => {
+            let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).map(|v| v as isize);
+            let query = args.get("query").and_then(|v| v.as_str());
+            let rect: Option<[i32; 4]> = args
+                .get("rect")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let win = input::manage_window(hwnd, query, other, rect)?;
+            json!({ "status": "ok", "action": other, "window": win })
+        }
+    };
+
+    Ok(vec![json!({
+        "type": "text",
+        "text": serde_json::to_string(&result)?
+    })])
+}
+
+fn tool_ui_map(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
+    let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).map(|v| v as isize);
+    let max_elements = args
+        .get("max_elements")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(80) as usize;
+    let max_depth = args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(8) as usize;
+
+    let snap = state.uia.scan(&state.capture, hwnd, max_elements, max_depth)?;
+    let out = json!({
+        "hwnd": snap.hwnd,
+        "scan_ms": snap.scan_ms,
+        "count": snap.elements.len(),
+        "compact": snap.compact_text(),
+        "elements": snap.elements
+    });
+
+    Ok(vec![json!({
+        "type": "text",
+        "text": serde_json::to_string(&out)?
+    })])
+}
+
+fn tool_clipboard(args: Value) -> Result<Vec<Value>> {
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("missing action"))?;
+
+    let result = match action {
+        "get" => json!({ "text": input::clipboard_get()? }),
+        "set" => {
+            let text = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow!("clipboard set requires text"))?;
+            input::clipboard_set(text)?;
+            json!({ "status": "ok", "chars": text.len() })
+        }
+        other => return Err(anyhow!("unknown clipboard action: {other}")),
+    };
+
+    Ok(vec![json!({
+        "type": "text",
+        "text": serde_json::to_string(&result)?
+    })])
+}
+
+fn tool_status(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
+    if args
+        .get("reset_kill_switch")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        state.kill_switch.reset();
+    }
+
+    let (pw, ph, lw, lh) = state.capture.screen_dimensions();
+    let (cx_phys, cy_phys) = input::cursor_position();
+    let (cx, cy) = state.capture.physical_to_logical(cx_phys, cy_phys);
+    let fg = input::foreground_window_info();
+
+    let status = json!({
+        "engine": "orbiter",
+        "version": env!("CARGO_PKG_VERSION"),
+        "capture_backend": state.capture.backend_name(),
+        "uia_ready": state.uia.is_ready(),
+        "kill_switch_aborted": state.kill_switch.is_aborted(),
+        "display": {
+            "physical": [pw, ph],
+            "logical": [lw, lh],
+            "max_width": state.capture.max_width
+        },
+        "cursor_logical": [cx, cy],
+        "foreground": fg
+    });
+
+    Ok(vec![json!({
+        "type": "text",
+        "text": serde_json::to_string_pretty(&status)?
+    })])
+}

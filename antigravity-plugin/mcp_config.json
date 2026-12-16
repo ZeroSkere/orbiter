@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "orbiter": {
+      "command": "orbiter.exe",
+      "args": ["mcp", "--max-width", "1280"]
+    }
+  }
+}

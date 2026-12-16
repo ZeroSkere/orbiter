@@ -1,0 +1,10 @@
+{
+  "name": "orbiter",
+  "version": "0.1.0",
+  "description": "Ultra-lightweight native Rust computer-use MCP engine built exclusively for Antigravity.",
+  "author": "ZeroSkere",
+  "mcpServers": "./mcp_config.json",
+  "skills": [
+    "./skills/orbiter/SKILL.md"
+  ]
+}
