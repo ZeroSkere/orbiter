@@ -1,4 +1,4 @@
-use crate::input::{self, MouseButton, WindowInfo, WindowSnapshot};
+use crate::input::{self, MouseButton, SplitViewOutcome, WindowInfo};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -409,13 +409,7 @@ impl ElevatedBridge {
         chat_query: Option<&str>,
         target_side: &str,
         target_ratio: f64,
-    ) -> Result<(
-        WindowInfo,
-        Option<WindowInfo>,
-        [i32; 4],
-        [i32; 4],
-        Option<WindowSnapshot>,
-    )> {
+    ) -> Result<SplitViewOutcome> {
         let resp = self.call(json!({
             "op": "split_view",
             "target_hwnd": target_hwnd,
@@ -424,12 +418,8 @@ impl ElevatedBridge {
             "target_side": target_side,
             "target_ratio": target_ratio
         }))?;
-        let target: WindowInfo = serde_json::from_value(resp["target"].clone())?;
-        let chat: Option<WindowInfo> = serde_json::from_value(resp["chat"].clone())?;
-        let target_rect: [i32; 4] = serde_json::from_value(resp["target_rect"].clone())?;
-        let chat_rect: [i32; 4] = serde_json::from_value(resp["chat_rect"].clone())?;
-        let snap: Option<WindowSnapshot> = serde_json::from_value(resp["chat_snapshot"].clone())?;
-        Ok((target, chat, target_rect, chat_rect, snap))
+        let outcome: SplitViewOutcome = serde_json::from_value(resp["outcome"].clone())?;
+        Ok(outcome)
     }
 
     pub fn launch_app(&mut self, command: &str, args: &[String]) -> Result<u32> {
@@ -594,20 +584,14 @@ fn handle_helper_op(op: &str, args: &Value) -> Result<Value> {
                 .get("target_ratio")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.50);
-            let (target, chat, target_rect, chat_rect, chat_snapshot) = input::split_view(
+            let outcome = input::split_view(
                 target_hwnd,
                 target_query,
                 chat_query,
                 target_side,
                 target_ratio,
             )?;
-            Ok(json!({
-                "target": target,
-                "chat": chat,
-                "target_rect": target_rect,
-                "chat_rect": chat_rect,
-                "chat_snapshot": chat_snapshot
-            }))
+            Ok(json!({ "outcome": outcome }))
         }
         "launch_app" => {
             let cmd = args["command"]

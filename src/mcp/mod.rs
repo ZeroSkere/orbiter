@@ -21,6 +21,8 @@ pub struct OrbiterState {
     pub overlay: VisualOverlay,
     /// On-demand UAC-elevated helper bridge for controlling Administrator windows (e.g., iVMS-4200, Task Manager).
     pub elevated: ElevatedBridge,
+    /// Whether the visual orange border overlay is currently active.
+    pub overlay_active: bool,
     /// Physical `[x, y, w, h]` of the target app when `split_view` is active (used to crop screenshots & save ~50% vision tokens).
     pub active_target_rect: Option<[i32; 4]>,
     /// Pre-split window state of the chat window (e.g. Antigravity) so `status(hide_overlay=true)` can restore full-screen automatically.
@@ -37,6 +39,7 @@ impl OrbiterState {
             kill_switch: KillSwitch::start(),
             overlay: VisualOverlay::start(),
             elevated: ElevatedBridge::new(),
+            overlay_active: false,
             active_target_rect: None,
             saved_chat_window: None,
             last_sent_hash: None,
@@ -856,7 +859,7 @@ fn tool_windows(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
             let pre_target = input::resolve_window_public(hwnd, query)?;
             let needs_elev =
                 pre_target.is_elevated && !elevate::is_current_process_elevated();
-            let (target, chat, target_rect, chat_rect, chat_snapshot) = if needs_elev {
+            let outcome = if needs_elev {
                 state.elevated.ensure_connected()?;
                 state
                     .elevated
@@ -865,15 +868,21 @@ fn tool_windows(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
                 input::split_view(hwnd, query, chat_query, side, ratio)?
             };
             if state.saved_chat_window.is_none() {
-                state.saved_chat_window = chat_snapshot;
+                state.saved_chat_window = outcome.chat_snapshot;
             }
-            state.active_target_rect = Some(target_rect);
+            // Only auto-crop screenshots when split succeeded; if centered full-monitor, capture full screen!
+            state.active_target_rect = if outcome.split_succeeded {
+                Some(outcome.border_rect)
+            } else {
+                None
+            };
+            state.overlay_active = true;
             state.overlay.show_frame(
-                Some(target_rect),
+                Some(outcome.border_rect),
                 format!(
                     "ORBITER{}  Controlling {}",
                     if needs_elev { " [ADMIN]" } else { "" },
-                    target.process
+                    outcome.target.process
                 ),
             );
             let (cx, cy) = input::cursor_position();
@@ -881,11 +890,14 @@ fn tool_windows(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
             json!({
                 "status": "ok",
                 "action": "split_view",
+                "layout": outcome.layout,
+                "split_succeeded": outcome.split_succeeded,
                 "elevated_helper_used": needs_elev,
-                "target": target,
-                "target_rect": target_rect,
-                "chat": chat,
-                "chat_rect": chat_rect,
+                "target": outcome.target,
+                "target_rect": outcome.target_rect,
+                "border_rect": outcome.border_rect,
+                "chat": outcome.chat,
+                "chat_rect": outcome.chat_rect,
                 "chat_was_maximized": state.saved_chat_window.map(|s| s.was_maximized).unwrap_or(false)
             })
         }
@@ -934,6 +946,38 @@ fn tool_windows(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
             } else {
                 input::manage_window(hwnd, query, other, rect)?
             };
+            // Dynamically adapt the orange border when the controlled window is resized/maximized/restored/focused
+            if state.overlay_active
+                && matches!(other, "maximize" | "restore" | "move_resize" | "focus")
+            {
+                let (wx, wy, ww, wh) = input::work_area_rect();
+                let work = [wx, wy, ww, wh];
+                let screen = input::full_screen_rect();
+                let new_border = if other == "maximize"
+                    || (win.width >= ww - 16 && win.height >= wh - 16)
+                {
+                    if win.width >= screen[2] - 8 && win.height >= screen[3] - 8 {
+                        screen
+                    } else {
+                        work
+                    }
+                } else {
+                    input::clamp_rect_to_bounds([win.x, win.y, win.width, win.height], work)
+                };
+                state.active_target_rect = if new_border == work || new_border == screen {
+                    None
+                } else {
+                    Some(new_border)
+                };
+                state.overlay.show_frame(
+                    Some(new_border),
+                    format!(
+                        "ORBITER{}  Controlling {}",
+                        if needs_elev { " [ADMIN]" } else { "" },
+                        win.process
+                    ),
+                );
+            }
             json!({ "status": "ok", "action": other, "elevated_helper_used": needs_elev, "window": win })
         }
     };
@@ -1032,6 +1076,7 @@ fn tool_status(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
         state.overlay.hide();
+        state.overlay_active = false;
         state.active_target_rect = None;
         if let Some(snap) = state.saved_chat_window.take() {
             if restore_chat {

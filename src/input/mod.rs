@@ -32,14 +32,14 @@ use windows::Win32::{
         },
         WindowsAndMessaging::{
             BringWindowToTop, EnumWindows, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
-            GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-            IsIconic, IsWindow, IsWindowVisible, IsZoomed, MoveWindow, PostMessageW,
-            SetForegroundWindow,
-            SetWindowPos, ShowWindow, SystemParametersInfoW, SM_CXSCREEN, SM_CXVIRTUALSCREEN,
-            SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA,
-            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MAXIMIZE,
-            SW_MINIMIZE, SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CLOSE,
-            WindowFromPoint,
+            GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+            GetWindowThreadProcessId, GWL_STYLE, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+            MoveWindow, PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
+            SystemParametersInfoW, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
+            SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA,
+            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+            SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CLOSE,
+            WS_THICKFRAME, WindowFromPoint,
         },
     },
 };
@@ -65,6 +65,106 @@ pub struct WindowInfo {
 pub struct WindowSnapshot {
     pub hwnd: isize,
     pub was_maximized: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SplitViewOutcome {
+    pub target: WindowInfo,
+    pub chat: Option<WindowInfo>,
+    pub target_rect: [i32; 4],
+    pub chat_rect: [i32; 4],
+    pub border_rect: [i32; 4],
+    pub split_succeeded: bool,
+    pub layout: String,
+    pub chat_snapshot: Option<WindowSnapshot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdaptiveLayout {
+    Split {
+        border_rect: [i32; 4],
+    },
+    CenteredFullMonitor {
+        center_pos: Option<(i32, i32)>,
+        border_rect: [i32; 4],
+    },
+}
+
+pub fn clamp_rect_to_bounds(rect: [i32; 4], bounds: [i32; 4]) -> [i32; 4] {
+    let x0 = rect[0].max(bounds[0]);
+    let y0 = rect[1].max(bounds[1]);
+    let x1 = (rect[0] + rect[2]).min(bounds[0] + bounds[2]);
+    let y1 = (rect[1] + rect[3]).min(bounds[1] + bounds[3]);
+    [x0, y0, (x1 - x0).max(1), (y1 - y0).max(1)]
+}
+
+/// Evaluates whether the target window accepted the requested split bounds.
+/// - If it fits the split area, adapts the orange border to the window's actual visible bounds.
+/// - If the app cannot split (min-width > half screen, fixed-size dialog, or maximized/fullscreen),
+///   centers the app on the monitor and expands the orange border across the entire monitor.
+pub fn compute_adaptive_layout(
+    actual_rect: [i32; 4],
+    requested_split: [i32; 4],
+    work_area: [i32; 4],
+    screen_bounds: [i32; 4],
+    is_zoomed: bool,
+) -> AdaptiveLayout {
+    let [ax, ay, aw, ah] = actual_rect;
+    let [rx, _ry, rw, rh] = requested_split;
+    let [wx, wy, ww, wh] = work_area;
+    let [sx, sy, sw, sh] = screen_bounds;
+
+    let width_matches = (aw - rw).abs() <= 70;
+    let height_matches = (ah - rh).abs() <= 70;
+    let pos_matches = (ax - rx).abs() <= 50;
+
+    if !is_zoomed && width_matches && height_matches && pos_matches {
+        // Trim standard Win10/11 7-8px invisible DWM resize shadow overhang on the split edge
+        let bx = if ax < rx && (rx - ax) <= 10 { rx } else { ax };
+        let bw = aw - (bx - ax);
+        let clamped = clamp_rect_to_bounds([bx, ay, bw, ah], work_area);
+        return AdaptiveLayout::Split {
+            border_rect: clamped,
+        };
+    }
+
+    let covers_full_screen = aw >= sw - 8 && ah >= sh - 8;
+    let border_rect = if covers_full_screen {
+        [sx, sy, sw, sh]
+    } else {
+        [wx, wy, ww, wh]
+    };
+
+    let center_pos = if !is_zoomed && (aw < ww - 24 || ah < wh - 24) {
+        let cx = wx + ((ww - aw).max(0)) / 2;
+        let cy = wy + ((wh - ah).max(0)) / 2;
+        Some((cx, cy))
+    } else {
+        None
+    };
+
+    AdaptiveLayout::CenteredFullMonitor {
+        center_pos,
+        border_rect,
+    }
+}
+
+/// Returns the full primary monitor bounds `[0, 0, width, height]`.
+#[cfg(windows)]
+pub fn full_screen_rect() -> [i32; 4] {
+    unsafe {
+        [
+            0,
+            0,
+            GetSystemMetrics(SM_CXSCREEN).max(640),
+            GetSystemMetrics(SM_CYSCREEN).max(480),
+        ]
+    }
+}
+
+#[cfg(not(windows))]
+pub fn full_screen_rect() -> [i32; 4] {
+    [0, 0, 1280, 720]
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -274,8 +374,10 @@ unsafe fn snap_window_to_rect(hwnd: HWND, rect: [i32; 4]) {
 
 /// Side-by-side split screen: by default places Antigravity chat on the LEFT (50%)
 /// and the target application on the RIGHT (50%), respecting the Windows taskbar.
-/// Also returns a snapshot of the chat window's pre-split maximized state so Orbiter
-/// can restore it to full-screen automatically when the task finishes.
+/// Adapts automatically:
+/// - If the app accepts the split, the orange border matches its real visible bounds.
+/// - If the app CANNOT split (fixed size, large min-width, or maximized), Orbiter centers the
+///   app on the monitor and expands the orange border across the full monitor.
 #[cfg(windows)]
 pub fn split_view(
     target_hwnd: Option<isize>,
@@ -283,14 +385,10 @@ pub fn split_view(
     chat_query: Option<&str>,
     target_side: &str,
     target_ratio: f64,
-) -> Result<(
-    WindowInfo,
-    Option<WindowInfo>,
-    [i32; 4],
-    [i32; 4],
-    Option<WindowSnapshot>,
-)> {
+) -> Result<SplitViewOutcome> {
     let (wx, wy, ww, wh) = work_area_rect();
+    let work_area = [wx, wy, ww, wh];
+    let screen_bounds = full_screen_rect();
     let ratio = target_ratio.clamp(0.35, 0.80);
     let target_w = ((ww as f64) * ratio).round() as i32;
     let chat_w = ww - target_w;
@@ -326,31 +424,108 @@ pub fn split_view(
         }
     });
 
-    unsafe {
-        if let Some(ref c) = chat {
-            let chwnd = HWND(c.hwnd as *mut core::ffi::c_void);
-            snap_window_to_rect(chwnd, chat_rect);
-        }
+    let thwnd = HWND(target.hwnd as *mut core::ffi::c_void);
+    let is_resizable = unsafe { (GetWindowLongW(thwnd, GWL_STYLE) as u32 & WS_THICKFRAME.0) != 0 };
 
-        let thwnd = HWND(target.hwnd as *mut core::ffi::c_void);
-        snap_window_to_rect(thwnd, target_rect);
-        force_foreground(thwnd);
+    if is_resizable {
+        unsafe {
+            if let Some(ref c) = chat {
+                let chwnd = HWND(c.hwnd as *mut core::ffi::c_void);
+                snap_window_to_rect(chwnd, chat_rect);
+            }
+
+            snap_window_to_rect(thwnd, target_rect);
+            // Brief settle so apps with WM_GETMINMAXINFO finish clamping their real size
+            thread::sleep(Duration::from_millis(40));
+        }
     }
 
+    let mut actual_rc = RECT::default();
+    let (actual_rect, is_zoomed) = unsafe {
+        let zoomed = IsZoomed(thwnd).as_bool();
+        if GetWindowRect(thwnd, &mut actual_rc).is_ok() {
+            (
+                [
+                    actual_rc.left,
+                    actual_rc.top,
+                    (actual_rc.right - actual_rc.left).max(1),
+                    (actual_rc.bottom - actual_rc.top).max(1),
+                ],
+                zoomed,
+            )
+        } else {
+            (target_rect, zoomed)
+        }
+    };
+
+    let adaptive = if !is_resizable {
+        let covers_full_screen =
+            actual_rect[2] >= screen_bounds[2] - 8 && actual_rect[3] >= screen_bounds[3] - 8;
+        let border_rect = if covers_full_screen {
+            screen_bounds
+        } else {
+            work_area
+        };
+        let cx = wx + ((ww - actual_rect[2]).max(0)) / 2;
+        let cy = wy + ((wh - actual_rect[3]).max(0)) / 2;
+        AdaptiveLayout::CenteredFullMonitor {
+            center_pos: Some((cx, cy)),
+            border_rect,
+        }
+    } else {
+        compute_adaptive_layout(actual_rect, target_rect, work_area, screen_bounds, is_zoomed)
+    };
+
+    let (split_succeeded, layout, border_rect) = match adaptive {
+        AdaptiveLayout::Split { border_rect } => (true, "split".to_string(), border_rect),
+        AdaptiveLayout::CenteredFullMonitor {
+            center_pos,
+            border_rect,
+        } => {
+            unsafe {
+                if let Some((cx, cy)) = center_pos {
+                    let _ = SetWindowPos(
+                        thwnd,
+                        HWND::default(),
+                        cx,
+                        cy,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+                    );
+                }
+            }
+            (false, "centered_full_monitor".to_string(), border_rect)
+        }
+    };
+
+    force_foreground(thwnd);
+
     let fg = unsafe { GetForegroundWindow() };
-    let updated_target = window_info_from_hwnd(HWND(target.hwnd as *mut core::ffi::c_void), fg)
-        .unwrap_or(target);
+    let updated_target = window_info_from_hwnd(thwnd, fg).unwrap_or(target);
     let updated_chat = chat.map(|c| {
         window_info_from_hwnd(HWND(c.hwnd as *mut core::ffi::c_void), fg).unwrap_or(c)
     });
 
-    Ok((
-        updated_target,
-        updated_chat,
-        target_rect,
+    Ok(SplitViewOutcome {
+        target: updated_target,
+        chat: updated_chat,
+        target_rect: if split_succeeded {
+            border_rect
+        } else {
+            [
+                actual_rect[0],
+                actual_rect[1],
+                actual_rect[2],
+                actual_rect[3],
+            ]
+        },
         chat_rect,
+        border_rect,
+        split_succeeded,
+        layout,
         chat_snapshot,
-    ))
+    })
 }
 
 /// If the chat window (e.g. Antigravity) was maximized/full-screen before `split_view`,
@@ -996,5 +1171,67 @@ mod tests {
         assert_eq!(parse_vk("a").unwrap(), VIRTUAL_KEY(0x41));
         assert_eq!(parse_vk("5").unwrap(), VIRTUAL_KEY(b'5' as u16));
         assert!(parse_vk("nonexistent_key").is_err());
+    }
+
+    #[test]
+    fn adaptive_layout_split_succeeds_and_clamps_dwm_border() {
+        let work = [0, 0, 1440, 860];
+        let screen = [0, 0, 1440, 900];
+        let req = [720, 0, 720, 860];
+        // Typical Win11 DWM invisible 7px shadow overhangs slightly
+        let actual = [713, 0, 734, 867];
+        assert_eq!(
+            compute_adaptive_layout(actual, req, work, screen, false),
+            AdaptiveLayout::Split {
+                border_rect: [720, 0, 720, 860]
+            }
+        );
+    }
+
+    #[test]
+    fn adaptive_layout_centers_fixed_small_app_with_full_monitor_border() {
+        let work = [0, 0, 1440, 860];
+        let screen = [0, 0, 1440, 900];
+        let req = [720, 0, 720, 860];
+        // Fixed-size app like Calculator (322x532) refuses to stretch to 720x860
+        let actual = [720, 0, 322, 532];
+        assert_eq!(
+            compute_adaptive_layout(actual, req, work, screen, false),
+            AdaptiveLayout::CenteredFullMonitor {
+                center_pos: Some((559, 164)),
+                border_rect: [0, 0, 1440, 860]
+            }
+        );
+    }
+
+    #[test]
+    fn adaptive_layout_centers_wide_min_width_app() {
+        let work = [0, 0, 1440, 860];
+        let screen = [0, 0, 1440, 900];
+        let req = [720, 0, 720, 860];
+        // Heavy app like iVMS-4200 with min_width=1100 refuses to shrink to 720
+        let actual = [720, 0, 1100, 760];
+        assert_eq!(
+            compute_adaptive_layout(actual, req, work, screen, false),
+            AdaptiveLayout::CenteredFullMonitor {
+                center_pos: Some((170, 50)),
+                border_rect: [0, 0, 1440, 860]
+            }
+        );
+    }
+
+    #[test]
+    fn adaptive_layout_fullscreen_app_uses_full_screen_border() {
+        let work = [0, 0, 1440, 860];
+        let screen = [0, 0, 1440, 900];
+        let req = [720, 0, 720, 860];
+        let actual = [0, 0, 1440, 900];
+        assert_eq!(
+            compute_adaptive_layout(actual, req, work, screen, true),
+            AdaptiveLayout::CenteredFullMonitor {
+                center_pos: None,
+                border_rect: [0, 0, 1440, 900]
+            }
+        );
     }
 }
