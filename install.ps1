@@ -1,4 +1,4 @@
-﻿# Orbiter one-line installer for Windows x64
+# Orbiter one-line installer for Windows x64
 # Native Rust computer-use MCP engine (Antigravity, OpenAI Codex CLI, OpenCode)
 
 if ($env:ORBITER_INSTALLING -eq "1") { return }
