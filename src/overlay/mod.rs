@@ -8,17 +8,17 @@ use windows::{
     Win32::{
         Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
         Graphics::Gdi::{
-            BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse,
-            EndPaint, FillRect, InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor,
-            CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_QUALITY, DT_CENTER, DT_SINGLELINE,
-            DT_VCENTER, FF_SWISS, FW_SEMIBOLD, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
-            TRANSPARENT,
+            BeginPaint, CombineRgn, CreateEllipticRgn, CreateFontW, CreatePen, CreateSolidBrush,
+            DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, InvalidateRect, RoundRect,
+            SelectObject, SetBkMode, SetTextColor, SetWindowRgn, UpdateWindow, CLIP_DEFAULT_PRECIS,
+            DEFAULT_CHARSET, DEFAULT_QUALITY, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_SWISS,
+            FW_SEMIBOLD, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RGN_DIFF, RGN_OR, TRANSPARENT,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DispatchMessageW, PeekMessageW, RegisterClassW,
             SetLayeredWindowAttributes, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
-            CS_VREDRAW, HWND_TOPMOST, LWA_ALPHA, LWA_COLORKEY, MSG, PM_REMOVE, SWP_NOACTIVATE,
+            CS_VREDRAW, HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, SWP_NOACTIVATE,
             SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WNDCLASSW, WS_EX_LAYERED,
             WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         },
@@ -95,6 +95,7 @@ impl VisualOverlay {
         }
     }
 
+    #[allow(dead_code)]
     pub fn hide_ring(&self) {
         if let Some(tx) = &self.tx {
             let _ = tx.send(OverlayCmd::HideRing);
@@ -108,8 +109,6 @@ impl VisualOverlay {
     }
 }
 
-#[cfg(windows)]
-const TRANSPARENT_KEY: u32 = 0x00FF00FF;
 #[cfg(windows)]
 const HUD_WIDTH: i32 = 540;
 #[cfg(windows)]
@@ -219,12 +218,9 @@ fn run_overlay_loop(rx: mpsc::Receiver<OverlayCmd>) {
             let _ = SetLayeredWindowAttributes(hud_hwnd, COLORREF(0), 238, LWA_ALPHA);
         }
         if !ring_hwnd.0.is_null() {
-            let _ = SetLayeredWindowAttributes(
-                ring_hwnd,
-                COLORREF(TRANSPARENT_KEY),
-                255,
-                LWA_COLORKEY,
-            );
+            // Use solid LWA_ALPHA + real elliptic ring region (same reliable DWM path as borders!)
+            let _ = SetLayeredWindowAttributes(ring_hwnd, COLORREF(0), 235, LWA_ALPHA);
+            apply_ring_region(ring_hwnd, false);
         }
 
         let mut active_rect: Option<[i32; 4]> = None;
@@ -263,8 +259,11 @@ fn run_overlay_loop(rx: mpsc::Receiver<OverlayCmd>) {
                         last_activity = Instant::now();
                     }
                     OverlayCmd::MoveRing { x, y, pulse } => {
-                        RING_PULSE.store(pulse, std::sync::atomic::Ordering::Relaxed);
+                        let prev = RING_PULSE.swap(pulse, std::sync::atomic::Ordering::Relaxed);
                         if !ring_hwnd.0.is_null() {
+                            if prev != pulse {
+                                apply_ring_region(ring_hwnd, pulse);
+                            }
                             let rx0 = x - RING_SIZE / 2;
                             let ry0 = y - RING_SIZE / 2;
                             let _ = SetWindowPos(
@@ -278,6 +277,7 @@ fn run_overlay_loop(rx: mpsc::Receiver<OverlayCmd>) {
                             );
                             let _ = ShowWindow(ring_hwnd, SW_SHOWNOACTIVATE);
                             let _ = InvalidateRect(ring_hwnd, None, true);
+                            let _ = UpdateWindow(ring_hwnd);
                         }
                         last_activity = Instant::now();
                     }
@@ -473,6 +473,24 @@ unsafe extern "system" fn hud_wnd_proc(
 }
 
 #[cfg(windows)]
+unsafe fn apply_ring_region(hwnd: HWND, pulse: bool) {
+    let s = RING_SIZE;
+    let c = s / 2;
+    let (outer_in, inner_in, dot_r) = if pulse { (2, 11, 6) } else { (6, 13, 5) };
+    let rgn_outer = CreateEllipticRgn(outer_in, outer_in, s - outer_in, s - outer_in);
+    let rgn_inner = CreateEllipticRgn(inner_in, inner_in, s - inner_in, s - inner_in);
+    let rgn_ring = CreateEllipticRgn(0, 0, 1, 1);
+    let _ = CombineRgn(rgn_ring, rgn_outer, rgn_inner, RGN_DIFF);
+    let rgn_dot = CreateEllipticRgn(c - dot_r, c - dot_r, c + dot_r, c + dot_r);
+    let _ = CombineRgn(rgn_ring, rgn_ring, rgn_dot, RGN_OR);
+    let _ = DeleteObject(rgn_outer);
+    let _ = DeleteObject(rgn_inner);
+    let _ = DeleteObject(rgn_dot);
+    // Windows takes ownership of rgn_ring upon SetWindowRgn
+    let _ = SetWindowRgn(hwnd, rgn_ring, true);
+}
+
+#[cfg(windows)]
 unsafe extern "system" fn ring_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -483,52 +501,15 @@ unsafe extern "system" fn ring_wnd_proc(
     if msg == WM_PAINT {
         let mut ps = PAINTSTRUCT::default();
         let hdc = BeginPaint(hwnd, &mut ps);
-        let rect = RECT {
-            left: 0,
-            top: 0,
-            right: RING_SIZE,
-            bottom: RING_SIZE,
-        };
-
-        let key_brush = CreateSolidBrush(COLORREF(TRANSPARENT_KEY));
-        FillRect(hdc, &rect, key_brush);
-
         let pulse = RING_PULSE.load(std::sync::atomic::Ordering::Relaxed);
-        let outer_color = if pulse {
-            COLORREF(0x0030C8FF) // Bright amber-gold click halo (BGR)
+        let color = if pulse {
+            COLORREF(0x0030C8FF) // Bright amber-gold click pulse (BGR)
         } else {
-            COLORREF(0x001673F9) // Bright Rust-orange tracking ring (BGR)
+            COLORREF(0x001673F9) // Bright Rust-orange ring (BGR)
         };
-        let pen_w = if pulse { 5 } else { 4 };
-        let inset = if pulse { 3 } else { 9 };
-
-        let pen = CreatePen(PS_SOLID, pen_w, outer_color);
-        let old_pen = SelectObject(hdc, pen);
-        let old_brush = SelectObject(hdc, key_brush);
-
-        // Outer ring
-        let _ = Ellipse(hdc, inset, inset, RING_SIZE - inset, RING_SIZE - inset);
-
-        // Inner high-contrast dot at exact cursor center
-        let c = RING_SIZE / 2;
-        let dot_brush = CreateSolidBrush(outer_color);
-        SelectObject(hdc, dot_brush);
-        let _ = Ellipse(hdc, c - 4, c - 4, c + 4, c + 4);
-
-        if pulse {
-            SelectObject(hdc, key_brush);
-            let inner_pen = CreatePen(PS_SOLID, 3, COLORREF(0x001673F9));
-            SelectObject(hdc, inner_pen);
-            let _ = Ellipse(hdc, 15, 15, RING_SIZE - 15, RING_SIZE - 15);
-            SelectObject(hdc, pen);
-            let _ = DeleteObject(inner_pen);
-        }
-
-        SelectObject(hdc, old_brush);
-        SelectObject(hdc, old_pen);
-        let _ = DeleteObject(dot_brush);
-        let _ = DeleteObject(pen);
-        let _ = DeleteObject(key_brush);
+        let brush = CreateSolidBrush(color);
+        FillRect(hdc, &ps.rcPaint, brush);
+        let _ = DeleteObject(brush);
         let _ = EndPaint(hwnd, &ps);
         return LRESULT(0);
     }

@@ -37,8 +37,11 @@ Orbiter is a native Rust MCP server (`orbiter.exe`) engineered to minimize LLM r
 2. **Use `wait_change` instead of long blind `sleep`s.**
    - `wait_change` polls a sub-millisecond frame hash and returns the moment the UI updates.
 
-3. **Use `observe(som=true)` or `ui_map` for zero-guesswork clicks.**
-   - When clicking dense toolbars, menus, or dialogs, call `observe` with `som: true` to get numbered `[1]..[N]` badges and interactive coordinates, then click by `element_id` inside `act`.
+3. **Token-saving rules (60–75% fewer tokens):**
+   - When `split_view` is active, `observe` and `act(observe_after=true)` automatically crop screenshots to ONLY the controlled app (`crop_logical`), cutting vision tokens in half while keeping the app 2× sharper.
+   - Use `ui_map(query="execute|new query")` instead of dumping all 80 controls (~35 tokens instead of ~1,200).
+   - Set `observe_after: false` on `act` when you only need clipboard output (`Ctrl+A` → `Ctrl+C` → `clipboard(action="get")`).
+   - Use `skip_if_unchanged: true` on polling `observe` calls.
 
 4. **Use `observe(region=...)` for precision zoom.**
    - When reading small text or icons, request a high-res crop of `[x, y, width, height]` rather than guessing.

@@ -18,6 +18,9 @@ pub struct OrbiterState {
     pub uia: UiaEngine,
     pub kill_switch: KillSwitch,
     pub overlay: VisualOverlay,
+    /// Physical `[x, y, w, h]` of the target app when `split_view` is active (used to crop screenshots & save ~50% vision tokens).
+    pub active_target_rect: Option<[i32; 4]>,
+    pub last_sent_hash: Option<u64>,
 }
 
 impl OrbiterState {
@@ -28,7 +31,21 @@ impl OrbiterState {
             uia: UiaEngine::new(),
             kill_switch: KillSwitch::start(),
             overlay: VisualOverlay::start(),
+            active_target_rect: None,
+            last_sent_hash: None,
         }
+    }
+
+    pub fn target_logical_rect(&self) -> Option<LogicalRect> {
+        let [px, py, pw, ph] = self.active_target_rect?;
+        let (lx0, ly0) = self.capture.physical_to_logical(px, py);
+        let (lx1, ly1) = self.capture.physical_to_logical(px + pw, py + ph);
+        Some(LogicalRect {
+            x: lx0,
+            y: ly0,
+            width: (lx1 - lx0).max(1),
+            height: (ly1 - ly0).max(1),
+        })
     }
 }
 
@@ -182,9 +199,12 @@ fn tool_definitions() -> Value {
                         },
                         "required": ["x", "y", "width", "height"]
                     },
-                    "quality": { "type": "integer", "description": "JPEG quality 40-95 (default 78)." },
+                    "quality": { "type": "integer", "description": "JPEG quality 40-95 (default 72 for low token/byte overhead)." },
                     "som": { "type": "boolean", "description": "Draw numbered Set-of-Marks overlays [1]..[N] for interactive controls in the active window (default false)." },
-                    "ui_map": { "type": "boolean", "description": "Include compact interactive UI element table in the text response (default false; auto-true when som=true)." }
+                    "ui_map": { "type": "boolean", "description": "Include compact interactive UI element table in the text response (default false; auto-true when som=true)." },
+                    "full_screen": { "type": "boolean", "description": "Capture full screen even when split_view is active (default false: auto-crops to target app to cut vision tokens in half)." },
+                    "skip_if_unchanged": { "type": "boolean", "description": "Skip sending an image if screen hash is identical to the previous capture (default false)." },
+                    "verbose": { "type": "boolean", "description": "Include detailed timing metrics (default false for minimal text tokens)." }
                 }
             }
         },
@@ -260,6 +280,7 @@ fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "hwnd": { "type": "integer", "description": "Optional target window handle (defaults to foreground window)." },
+                    "query": { "type": "string", "description": "Optional case-insensitive filter (supports '|' OR, e.g. 'execute|new query') to return only matching controls and save ~90% tokens." },
                     "max_elements": { "type": "integer", "description": "Max controls to return (default 80, max 200)." },
                     "max_depth": { "type": "integer", "description": "Max UIA tree depth (default 8, max 12)." }
                 }
@@ -304,14 +325,43 @@ fn dispatch_tool(state: &mut OrbiterState, name: &str, args: Value) -> Result<Ve
 }
 
 fn tool_observe(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
-    let quality = args.get("quality").and_then(|v| v.as_u64()).unwrap_or(78) as u8;
+    let quality = args.get("quality").and_then(|v| v.as_u64()).unwrap_or(72) as u8;
     let som = args.get("som").and_then(|v| v.as_bool()).unwrap_or(false);
     let include_ui = args.get("ui_map").and_then(|v| v.as_bool()).unwrap_or(som);
-    let region: Option<LogicalRect> = args
+    let full_screen = args
+        .get("full_screen")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let skip_if_unchanged = args
+        .get("skip_if_unchanged")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let verbose = args.get("verbose").and_then(|v| v.as_bool()).unwrap_or(false);
+    let explicit_region: Option<LogicalRect> = args
         .get("region")
         .filter(|v| !v.is_null())
         .map(|v| serde_json::from_value(v.clone()))
         .transpose()?;
+
+    if skip_if_unchanged && !som && explicit_region.is_none() {
+        if let (Some(prev), Ok(cur)) = (state.last_sent_hash, state.capture.quick_frame_hash()) {
+            if prev == cur {
+                return Ok(vec![json!({
+                    "type": "text",
+                    "text": "{\"unchanged\":true}"
+                })]);
+            }
+        }
+    }
+
+    // Auto-crop to target app during split_view (saves ~50% vision tokens!) unless som=true or full_screen=true
+    let region = explicit_region.or_else(|| {
+        if !full_screen && !som {
+            state.target_logical_rect()
+        } else {
+            None
+        }
+    });
 
     let snap = if som || include_ui {
         state.uia.scan(&state.capture, None, 80, 8).ok()
@@ -326,18 +376,24 @@ fn tool_observe(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
     };
 
     let cap = state.capture.capture_jpeg(region, quality, &som_tags)?;
+    state.last_sent_hash = Some(cap.metrics.frame_hash);
+
     let (cx_phys, cy_phys) = input::cursor_position();
     let (cx, cy) = state.capture.physical_to_logical(cx_phys, cy_phys);
     let fg = input::foreground_window_info();
 
     let mut meta = json!({
-        "metrics": cap.metrics,
-        "cursor": { "x": cx, "y": cy },
-        "foreground": fg.map(|w| json!({ "hwnd": w.hwnd, "title": w.title, "process": w.process })),
+        "cursor": [cx, cy],
+        "fg": fg.map(|w| format!("{} ({})", w.title, w.process)),
     });
-
+    if let Some(r) = region {
+        meta["crop_logical"] = json!([r.x, r.y, r.width, r.height]);
+    }
+    if verbose {
+        meta["metrics"] = serde_json::to_value(&cap.metrics)?;
+    }
     if let Some(ref s) = snap {
-        meta["ui_map_text"] = Value::String(s.compact_text());
+        meta["ui_map"] = Value::String(s.compact_text());
     }
 
     Ok(vec![
@@ -430,7 +486,6 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
     }
 
     if hud && !dry_run {
-        state.overlay.hide_ring();
         state.overlay.show_action("ORBITER  Active");
     }
 
@@ -438,10 +493,9 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
         return Ok(vec![json!({
             "type": "text",
             "text": serde_json::to_string(&json!({
-                "status": "ok",
-                "dry_run": dry_run,
-                "executed": executed,
-                "batch_ms": batch_ms
+                "ok": true,
+                "steps": executed.len(),
+                "ms": batch_ms
             }))?
         })]);
     }
@@ -457,22 +511,29 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
         None
     };
     let som_tags = snap.as_ref().map(|s| s.to_som_tags()).unwrap_or_default();
-    let cap = state.capture.capture_jpeg(None, 78, &som_tags)?;
+    let crop = if som_after {
+        None
+    } else {
+        state.target_logical_rect()
+    };
+    let cap = state.capture.capture_jpeg(crop, 72, &som_tags)?;
+    state.last_sent_hash = Some(cap.metrics.frame_hash);
     let (cx_phys, cy_phys) = input::cursor_position();
     let (cx, cy) = state.capture.physical_to_logical(cx_phys, cy_phys);
     let fg = input::foreground_window_info();
 
     let mut summary = json!({
-        "status": "ok",
-        "dry_run": dry_run,
-        "batch_ms": batch_ms,
-        "executed_count": executed.len(),
-        "cursor": { "x": cx, "y": cy },
-        "foreground": fg.map(|w| json!({ "hwnd": w.hwnd, "title": w.title, "process": w.process })),
-        "capture_metrics": cap.metrics,
+        "ok": true,
+        "steps": executed.len(),
+        "ms": batch_ms,
+        "cursor": [cx, cy],
+        "fg": fg.map(|w| format!("{} ({})", w.title, w.process)),
     });
+    if let Some(r) = crop {
+        summary["crop_logical"] = json!([r.x, r.y, r.width, r.height]);
+    }
     if let Some(ref s) = snap {
-        summary["ui_map_text"] = Value::String(s.compact_text());
+        summary["ui_map"] = Value::String(s.compact_text());
     }
 
     Ok(vec![
@@ -706,10 +767,13 @@ fn tool_windows(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
                 .unwrap_or(0.50);
             let (target, chat, target_rect, chat_rect) =
                 input::split_view(hwnd, query, chat_query, side, ratio)?;
+            state.active_target_rect = Some(target_rect);
             state.overlay.show_frame(
                 Some(target_rect),
                 format!("ORBITER  Controlling {}", target.process),
             );
+            let (cx, cy) = input::cursor_position();
+            state.overlay.move_ring(cx, cy, false);
             json!({
                 "status": "ok",
                 "action": "split_view",
@@ -750,6 +814,7 @@ fn tool_windows(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
 
 fn tool_ui_map(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
     let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).map(|v| v as isize);
+    let query = args.get("query").and_then(|v| v.as_str());
     let max_elements = args
         .get("max_elements")
         .and_then(|v| v.as_u64())
@@ -757,17 +822,37 @@ fn tool_ui_map(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
     let max_depth = args.get("max_depth").and_then(|v| v.as_u64()).unwrap_or(8) as usize;
 
     let snap = state.uia.scan(&state.capture, hwnd, max_elements, max_depth)?;
-    let out = json!({
-        "hwnd": snap.hwnd,
-        "scan_ms": snap.scan_ms,
-        "count": snap.elements.len(),
-        "compact": snap.compact_text(),
-        "elements": snap.elements
-    });
+    let compact = if let Some(q) = query {
+        let terms: Vec<String> = q
+            .split('|')
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let mut lines = Vec::new();
+        for e in &snap.elements {
+            let nl = e.name.to_ascii_lowercase();
+            let rl = e.role.to_ascii_lowercase();
+            if terms.is_empty() || terms.iter().any(|t| nl.contains(t) || rl.contains(t)) {
+                lines.push(format!(
+                    "#{} {} {:?} @ ({},{})",
+                    e.id, e.role, e.name, e.center_x, e.center_y
+                ));
+            }
+        }
+        format!(
+            "ui_map filtered ({}/{} in {:.1}ms):\n{}",
+            lines.len(),
+            snap.elements.len(),
+            snap.scan_ms,
+            lines.join("\n")
+        )
+    } else {
+        snap.compact_text()
+    };
 
     Ok(vec![json!({
         "type": "text",
-        "text": serde_json::to_string(&out)?
+        "text": compact
     })])
 }
 
@@ -810,6 +895,7 @@ fn tool_status(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
         .unwrap_or(false)
     {
         state.overlay.hide();
+        state.active_target_rect = None;
     }
 
     let (pw, ph, lw, lh) = state.capture.screen_dimensions();
