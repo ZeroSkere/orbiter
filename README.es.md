@@ -44,7 +44,19 @@ Medido cara a cara en el mismo equipo Windows 11 x64 (`1440×900` → `1280×800
 > - Freefall: `freefall bench capture -n 10`
 > - Las herramientas cerradas/solo macOS o Docker (OpenAI Skydive, Claude Computer Use) se excluyen intencionalmente del gráfico de latencia para no incluir estimaciones, y se comparan únicamente en la matriz verificable de arquitectura y capacidades de abajo.
 
-### 2. Matriz de Velocidad, Seguridad y Efectividad
+### 2. Benchmark de Consumo de Tokens (Flujo Real en SSMS)
+
+Medido en el mismo flujo real sobre SQL Server Management Studio (`New Query` → pegar SQL → `Execute` → copiar grid de resultados):
+
+| Optimización / Etapa | Driver sin optimizar / paso a paso | **Orbiter v0.4.0** | Ahorro |
+| :--- | :---: | :---: | :---: |
+| **Búsqueda de controles `ui_map` (SSMS, 77 controles)** | ~1,200 tokens *(árbol completo / JSON)* | **~28 tokens** *(`ui_map(query="execute|new query")` → 2/77, 104 chars)* | **-97%** |
+| **Área de captura en `split_view`** | `1280×800` pantalla completa *(incluye el chat)* | **Recorte automático solo a la app** *(0 píxeles del chat de Antigravity)* | **~40–50%** |
+| **Peso de captura (`1280×800`)** | 459 KB PNG *(`cua-driver`)* | **78 KB JPEG q70** *(5.9× más ligero)* | **-83% bytes** |
+| **Sondeo en pantalla sin cambios (`skip_if_unchanged`)** | ~1,000 tokens de visión *(imagen completa)* | **~5 tokens** *(`{"unchanged":true}`)* | **-99.5%** |
+| **Flujo de 8 pasos en SSMS (ejecutar y copiar)** | 6–8 turnos LLM *(reenvía historial en cada turno)* | **1–2 turnos LLM** *(lote `act` + `observe_after: false`)* | **4×–6× menos turnos** |
+
+### 3. Matriz de Velocidad, Seguridad y Efectividad
 
 | Capacidad | **Orbiter v0.2.0** | Claude Computer Use (Ref) | OpenAI Skydive / Freefall | `cua-driver` |
 | :--- | :---: | :---: | :---: | :---: |

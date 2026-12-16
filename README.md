@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/Rust-native%201.8%20MB-F97316?logo=rust&logoColor=white" alt="Rust 1.8 MB">
+  <img src="https://img.shields.io/badge/Rust-native%201.9%20MB-F97316?logo=rust&logoColor=white" alt="Rust 1.9 MB">
   <img src="https://img.shields.io/badge/Windows-x64%20DXGI%20%2B%20UIA-0078D4?logo=windows&logoColor=white" alt="Windows x64">
   <img src="https://img.shields.io/badge/MCP-Stdio%20JSON--RPC%202.0-111827" alt="MCP Stdio">
 </p>
@@ -44,7 +44,19 @@ Measured head-to-head on the same Windows 11 x64 host (`1440×900` → `1280×80
 > - Freefall: `freefall bench capture -n 10`
 > - Closed/macOS-only or Docker-only tools (OpenAI Skydive, Claude Computer Use reference) are intentionally excluded from the latency chart and compared only in the verifiable architecture matrix below.
 
-### 2. Speed, Safety & Effectiveness Matrix
+### 2. Token Consumption Benchmark (Real SSMS Workflow)
+
+Measured on the same live SQL Server Management Studio workflow (`New Query` → paste SQL → `Execute` → copy results grid):
+
+| Optimization / Stage | Unoptimized / Single-Step Driver | **Orbiter v0.4.0** | Savings |
+| :--- | :---: | :---: | :---: |
+| **`ui_map` control lookup (SSMS, 77 controls)** | ~1,200 tokens *(full tree / JSON)* | **~28 tokens** *(`ui_map(query="execute|new query")` → 2/77, 104 chars)* | **-97%** |
+| **Screenshot area in `split_view`** | `1280×800` full screen *(includes chat window)* | **Target-only auto-crop** *(0 pixels wasted on Antigravity chat)* | **~40–50%** |
+| **Screenshot payload (`1280×800`)** | 459 KB PNG *(`cua-driver`)* | **78 KB JPEG q70** *(5.9× lighter)* | **-83% bytes** |
+| **Static screen poll (`skip_if_unchanged: true`)** | ~1,000 vision tokens *(full image)* | **~5 tokens** *(`{"unchanged":true}`)* | **-99.5%** |
+| **8-step SSMS query & copy workflow** | 6–8 LLM turns *(re-sends full context each turn)* | **1–2 LLM turns** *(atomic `act` batch + `observe_after: false`)* | **4×–6× fewer turns** |
+
+### 3. Speed, Safety & Effectiveness Matrix
 
 | Capability | **Orbiter v0.2.0** | Claude Computer Use (Ref) | OpenAI Skydive / Freefall | `cua-driver` |
 | :--- | :---: | :---: | :---: | :---: |
