@@ -21,6 +21,10 @@ Inspired by **Claude Computer Use** (scaled logical grid, batched action loops, 
 
 ## Measured Performance & Benchmark Comparison
 
+<p align="center">
+  <img src="assets/orbiter-benchmarks-en.svg" alt="Orbiter v0.2.0 Performance Benchmarks Chart" width="880">
+</p>
+
 Measured on the same Windows 11 x64 machine (`1440×900` primary display → `1280×800` JPEG) via `orbiter bench --runs 10` and `freefall run --provider fake:demo`:
 
 ### 1. Latency & Footprint Benchmark

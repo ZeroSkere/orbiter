@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-label="Orbiter v0.2.0 Performance Benchmarks">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B0E14"/>
+      <stop offset="100%" stop-color="#0F1522"/>
+    </linearGradient>
+    <linearGradient id="orbiterBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#F97316"/>
+      <stop offset="100%" stop-color="#FB923C"/>
+    </linearGradient>
+    <linearGradient id="otherBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#334155"/>
+      <stop offset="100%" stop-color="#475569"/>
+    </linearGradient>
+    <filter id="orangeGlow" x="-10%" y="-30%" width="120%" height="160%">
+      <feGaussianBlur stdDeviation="3" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="960" height="540" rx="16" fill="url(#bgGrad)" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <circle cx="36" cy="38" r="6" fill="#F97316" filter="url(#orangeGlow)"/>
+  <text x="52" y="44" fill="#F8FAFC" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="20" font-weight="700" letter-spacing="0.8">ORBITER v0.2.0 — PERFORMANCE BENCHMARKS</text>
+  <text x="52" y="66" fill="#94A3B8" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="12.5">Windows 11 x64 · 1440×900 → 1280×800 JPEG · Measured on same host (Orbiter &amp; Freefall) · Lower is better</text>
+
+  <!-- Panel 1: Full Frame Observe Latency -->
+  <rect x="24" y="86" width="446" height="206" rx="12" fill="#131926" stroke="#1E293B" stroke-width="1"/>
+  <text x="42" y="114" fill="#F8FAFC" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="14" font-weight="600">Full-Frame Observe Latency (ms)</text>
+  <text x="42" y="131" fill="#64748B" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="11">Screen grab + SIMD resize + JPEG encode</text>
+  <rect x="348" y="99" width="106" height="22" rx="11" fill="#F97316" fill-opacity="0.16" stroke="#F97316" stroke-opacity="0.5"/>
+  <text x="401" y="114" text-anchor="middle" fill="#FB923C" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="10.5" font-weight="700">4.6×–15× FASTER</text>
+
+  <!-- Bars Panel 1 (max=450ms -> width=265px) -->
+  <!-- Orbiter: 27.05ms -> 16px -->
+  <text x="42" y="164" fill="#F8FAFC" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="12" font-weight="700">Orbiter v0.2.0</text>
+  <rect x="158" y="151" width="18" height="18" rx="4" fill="url(#orbiterBar)" filter="url(#orangeGlow)"/>
+  <text x="184" y="164" fill="#FB923C" font-family="Consolas, monospace" font-size="12" font-weight="700">27.1 ms (p95 28.4)</text>
+
+  <!-- Freefall: 125ms -> 74px -->
+  <text x="42" y="198" fill="#CBD5E1" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="12">Freefall v0.2.0</text>
+  <rect x="158" y="185" width="74" height="18" rx="4" fill="url(#otherBar)"/>
+  <text x="240" y="198" fill="#94A3B8" font-family="Consolas, monospace" font-size="12">125 ms (same host)</text>
+
+  <!-- cua-driver: 275ms -> 162px -->
+  <text x="42" y="232" fill="#CBD5E1" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="12">cua-driver</text>
+  <rect x="158" y="219" width="162" height="18" rx="4" fill="url(#otherBar)"/>
+  <text x="328" y="232" fill="#94A3B8" font-family="Consolas, monospace" font-size="12">150–400 ms</text>
+
+  <!-- Python/Docker: 425ms -> 250px -->
+  <text x="42" y="266" fill="#CBD5E1" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="12">Docker / Python</text>
+  <rect x="158" y="253" width="230" height="18" rx="4" fill="url(#otherBar)"/>
+  <text x="396" y="266" fill="#94A3B8" font-family="Consolas, monospace" font-size="12">250–600</text>
+
+  <!-- Panel 2: Raw Screen Grab Latency -->
+  <rect x="490" y="86" width="446" height="206" rx="12" fill="#131926" stroke="#1E293B" stroke-width="1"/>
+  <text x="508" y="114" fill="#F8FAFC" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="14" font-weight="600">Raw Screen Grab Latency (ms)</text>
+  <text x="508" y="131" fill="#64748B" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="11">DXGI Desktop Duplication GPU vs CPU capture</text>
+  <rect x="822" y="99" width="98" height="22" rx="11" fill="#F97316" fill-opacity="0.16" stroke="#F97316" stroke-opacity="0.5"/>
+  <text x="871" y="114" text-anchor="middle" fill="#FB923C" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="10.5" font-weight="700">9.0× FASTER</text>
+
+  <!-- Bars Panel 2 (max=180ms -> width=240px) -->
+  <!-- Orbiter: 5.08ms -> 8px -->
+  <text x="508" y="164" fill="#F8FAFC" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="12" font-weight="700">Orbiter (DXGI)</text>
+  <rect x="624" y="151" width="10" height="18" rx="4" fill="url(#orbiterBar)" filter="url(#orangeGlow)"/>
+  <text x="642" y="164" fill="#FB923C" font-family="Consolas, monospace" font-size="12" font-weight="700">5.08 ms (p95 5.25)</text>
+
+  <!-- Freefall: 46ms -> 62px -->
+  <text x="508" y="198" fill="#CBD5E1" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="12">Freefall (mss)</text>
+  <rect x="624" y="185" width="62" height="18" rx="4" fill="url(#otherBar)"/>
+  <text x="694" y="198" fill="#94A3B8" font-family="Consolas, monospace" font-size="12">46.0 ms (same host)</text>
+
+  <!-- cua-driver: 80ms -> 108px -->
+  <text x="508" y="232" fill="#CBD5E1" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="12">cua-driver</text>
+  <rect x="624" y="219" width="108" height="18" rx="4" fill="url(#otherBar)"/>
+  <text x="740" y="232" fill="#94A3B8" font-family="Consolas, monospace" font-size="12">40–120 ms</text>
+
+  <!-- Python/Docker: 165ms -> 218px -->
+  <text x="508" y="266" fill="#CBD5E1" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="12">Docker / Python</text>
+  <rect x="624" y="253" width="218" height="18" rx="4" fill="url(#otherBar)"/>
+  <text x="850" y="266" fill="#94A3B8" font-family="Consolas, monospace" font-size="12">80–250 ms</text>
+
+  <!-- Panel 3: UI Automation & Action Efficiency -->
+  <rect x="24" y="310" width="446" height="184" rx="12" fill="#131926" stroke="#1E293B" stroke-width="1"/>
+  <text x="42" y="338" fill="#F8FAFC" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="14" font-weight="600">UI Control Discovery &amp; LLM Turns</text>
+  <text x="42" y="355" fill="#64748B" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="11">Scoped IUIAutomation + Atomic Action Batching</text>
+
+  <!-- UIA -->
+  <text x="42" y="390" fill="#F8FAFC" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="12" font-weight="700">Orbiter ui_map</text>
+  <rect x="158" y="377" width="14" height="18" rx="4" fill="url(#orbiterBar)" filter="url(#orangeGlow)"/>
+  <text x="180" y="390" fill="#FB923C" font-family="Consolas, monospace" font-size="12" font-weight="700">21.7 ms (scoped)</text>
+
+  <text x="42" y="422" fill="#CBD5E1" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="12">cua-driver tree</text>
+  <rect x="158" y="409" width="210" height="18" rx="4" fill="url(#otherBar)"/>
+  <text x="376" y="422" fill="#94A3B8" font-family="Consolas, monospace" font-size="12">300–2000ms</text>
+
+  <!-- Divider -->
+  <line x1="42" y1="444" x2="452" y2="444" stroke="#1E293B" stroke-width="1"/>
+  <text x="42" y="468" fill="#CBD5E1" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="12">4-step task (click → type → key → wait):</text>
+  <text x="290" y="468" fill="#FB923C" font-family="Consolas, monospace" font-size="12.5" font-weight="700">1 turn</text>
+  <text x="342" y="468" fill="#64748B" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="12">vs 4–5 turns</text>
+
+  <!-- Panel 4: Footprint & Built-in Advantages -->
+  <rect x="490" y="310" width="446" height="184" rx="12" fill="#131926" stroke="#1E293B" stroke-width="1"/>
+  <text x="508" y="338" fill="#F8FAFC" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="14" font-weight="600">Runtime Footprint &amp; Native Guarantees</text>
+  <text x="508" y="355" fill="#64748B" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="11">Zero Python, Zero Node.js, Zero Docker</text>
+
+  <!-- Footprint KPI boxes -->
+  <rect x="508" y="372" width="132" height="58" rx="8" fill="#0B0E14" stroke="#F97316" stroke-opacity="0.65"/>
+  <text x="574" y="397" text-anchor="middle" fill="#FB923C" font-family="Consolas, monospace" font-size="20" font-weight="700">1.9 MB</text>
+  <text x="574" y="418" text-anchor="middle" fill="#CBD5E1" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="11">Orbiter (Rust .exe)</text>
+
+  <rect x="648" y="372" width="132" height="58" rx="8" fill="#0B0E14" stroke="#1E293B"/>
+  <text x="714" y="397" text-anchor="middle" fill="#94A3B8" font-family="Consolas, monospace" font-size="20" font-weight="700">62.8 MB</text>
+  <text x="714" y="418" text-anchor="middle" fill="#64748B" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="11">Freefall MSI</text>
+
+  <rect x="788" y="372" width="132" height="58" rx="8" fill="#0B0E14" stroke="#1E293B"/>
+  <text x="854" y="397" text-anchor="middle" fill="#94A3B8" font-family="Consolas, monospace" font-size="20" font-weight="700">1+ GB</text>
+  <text x="854" y="418" text-anchor="middle" fill="#64748B" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="11">Docker / Python</text>
+
+  <!-- Pills -->
+  <rect x="508" y="444" width="128" height="32" rx="6" fill="#1E293B"/>
+  <text x="572" y="464" text-anchor="middle" fill="#E2E8F0" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="11" font-weight="600">Esc ×2 Kill-Switch</text>
+
+  <rect x="644" y="444" width="136" height="32" rx="6" fill="#1E293B"/>
+  <text x="712" y="464" text-anchor="middle" fill="#E2E8F0" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="11" font-weight="600">Split-View + Live HUD</text>
+
+  <rect x="788" y="444" width="132" height="32" rx="6" fill="#1E293B"/>
+  <text x="854" y="464" text-anchor="middle" fill="#E2E8F0" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="11" font-weight="600">IsPassword Guard</text>
+
+  <!-- Footer -->
+  <text x="24" y="520" fill="#475569" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="11">Reproduce locally: orbiter bench --runs 10 · github.com/ZeroSkere/orbiter</text>
+</svg>

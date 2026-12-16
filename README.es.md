@@ -21,6 +21,10 @@ Inspirado en **Claude Computer Use** (rejilla lógica escalada, lotes de accione
 
 ## Rendimiento Medido y Comparativa de Benchmarks
 
+<p align="center">
+  <img src="assets/orbiter-benchmarks-es.svg" alt="Gráfico de Benchmarks de Rendimiento de Orbiter v0.2.0" width="880">
+</p>
+
 Medido en el mismo equipo Windows 11 x64 (`1440×900` → `1280×800` JPEG) ejecutando `orbiter bench --runs 10` y `freefall run --provider fake:demo`:
 
 ### 1. Benchmark de Latencia y Peso
