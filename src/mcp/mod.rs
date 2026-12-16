@@ -20,6 +20,8 @@ pub struct OrbiterState {
     pub overlay: VisualOverlay,
     /// Physical `[x, y, w, h]` of the target app when `split_view` is active (used to crop screenshots & save ~50% vision tokens).
     pub active_target_rect: Option<[i32; 4]>,
+    /// Pre-split window state of the chat window (e.g. Antigravity) so `status(hide_overlay=true)` can restore full-screen automatically.
+    pub saved_chat_window: Option<input::WindowSnapshot>,
     pub last_sent_hash: Option<u64>,
 }
 
@@ -32,6 +34,7 @@ impl OrbiterState {
             kill_switch: KillSwitch::start(),
             overlay: VisualOverlay::start(),
             active_target_rect: None,
+            saved_chat_window: None,
             last_sent_hash: None,
         }
     }
@@ -155,7 +158,7 @@ fn handle_request(state: &mut OrbiterState, method: &str, params: Value) -> Resu
                 "name": "orbiter",
                 "version": env!("CARGO_PKG_VERSION")
             },
-            "instructions": "Orbiter is an ultra-low-latency native Rust computer-use engine built exclusively for Antigravity. ALWAYS start any desktop app task by calling `windows(action=\"split_view\", query=\"<app>\")` FIRST — this puts Antigravity chat on the left (50%), the target app on the right (50%), focuses the target app, and turns on the glowing orange active border so the user can watch everything side-by-side. Prefer batching multi-step interactions inside a single `act` call (with hud=true and observe_after=true). Use `observe(som=true)` or `ui_map` for zero-guesswork element clicking by element_id. Press Esc twice at any time to abort."
+            "instructions": "Orbiter is an ultra-low-latency native Rust computer-use engine built exclusively for Antigravity. ALWAYS start any desktop app task by calling `windows(action=\"split_view\", query=\"<app>\")` FIRST — this puts Antigravity chat on the left (50%), the target app on the right (50%), focuses the target app, and turns on the glowing orange active border so the user can watch everything side-by-side. ALWAYS finish every task by calling `status(hide_overlay=true)` — this hides the orange border and automatically restores Antigravity back to full-screen/maximized if it was maximized before the task. Prefer batching multi-step interactions inside a single `act` call (with hud=true and observe_after=true). Use `observe(som=true)` or `ui_map` for zero-guesswork element clicking by element_id. Press Esc twice at any time to abort."
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_definitions() })),
@@ -306,7 +309,8 @@ fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "reset_kill_switch": { "type": "boolean", "description": "Clear aborted kill-switch state." },
-                    "hide_overlay": { "type": "boolean", "description": "Hide the active orange border frame and HUD immediately." }
+                    "hide_overlay": { "type": "boolean", "description": "Hide the active orange border frame and HUD immediately, and restore Antigravity to full-screen if it was maximized before split_view." },
+                    "restore_chat": { "type": "boolean", "description": "When hide_overlay=true, automatically re-maximize Antigravity if it was maximized before split_view (default true)." }
                 }
             }
         }
@@ -778,8 +782,11 @@ fn tool_windows(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
                 .get("target_ratio")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.50);
-            let (target, chat, target_rect, chat_rect) =
+            let (target, chat, target_rect, chat_rect, chat_snapshot) =
                 input::split_view(hwnd, query, chat_query, side, ratio)?;
+            if state.saved_chat_window.is_none() {
+                state.saved_chat_window = chat_snapshot;
+            }
             state.active_target_rect = Some(target_rect);
             state.overlay.show_frame(
                 Some(target_rect),
@@ -793,7 +800,8 @@ fn tool_windows(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
                 "target": target,
                 "target_rect": target_rect,
                 "chat": chat,
-                "chat_rect": chat_rect
+                "chat_rect": chat_rect,
+                "chat_was_maximized": state.saved_chat_window.map(|s| s.was_maximized).unwrap_or(false)
             })
         }
         "launch" => {
@@ -902,13 +910,23 @@ fn tool_status(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
     {
         state.kill_switch.reset();
     }
+    let mut chat_restored = false;
     if args
         .get("hide_overlay")
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
     {
+        let restore_chat = args
+            .get("restore_chat")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         state.overlay.hide();
         state.active_target_rect = None;
+        if let Some(snap) = state.saved_chat_window.take() {
+            if restore_chat {
+                chat_restored = input::restore_chat_if_maximized(snap);
+            }
+        }
     }
 
     let (pw, ph, lw, lh) = state.capture.screen_dimensions();
@@ -922,6 +940,7 @@ fn tool_status(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
         "capture_backend": state.capture.backend_name(),
         "uia_ready": state.uia.is_ready(),
         "kill_switch_aborted": state.kill_switch.is_aborted(),
+        "chat_restored": chat_restored,
         "display": {
             "physical": [pw, ph],
             "logical": [lw, lh],

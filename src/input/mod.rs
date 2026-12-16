@@ -33,7 +33,8 @@ use windows::Win32::{
         WindowsAndMessaging::{
             BringWindowToTop, EnumWindows, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
             GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-            IsIconic, IsWindowVisible, IsZoomed, MoveWindow, PostMessageW, SetForegroundWindow,
+            IsIconic, IsWindow, IsWindowVisible, IsZoomed, MoveWindow, PostMessageW,
+            SetForegroundWindow,
             SetWindowPos, ShowWindow, SystemParametersInfoW, SM_CXSCREEN, SM_CXVIRTUALSCREEN,
             SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA,
             SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MAXIMIZE,
@@ -56,6 +57,12 @@ pub struct WindowInfo {
     pub height: i32,
     pub is_foreground: bool,
     pub is_minimized: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct WindowSnapshot {
+    pub hwnd: isize,
+    pub was_maximized: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -265,6 +272,8 @@ unsafe fn snap_window_to_rect(hwnd: HWND, rect: [i32; 4]) {
 
 /// Side-by-side split screen: by default places Antigravity chat on the LEFT (50%)
 /// and the target application on the RIGHT (50%), respecting the Windows taskbar.
+/// Also returns a snapshot of the chat window's pre-split maximized state so Orbiter
+/// can restore it to full-screen automatically when the task finishes.
 #[cfg(windows)]
 pub fn split_view(
     target_hwnd: Option<isize>,
@@ -272,7 +281,13 @@ pub fn split_view(
     chat_query: Option<&str>,
     target_side: &str,
     target_ratio: f64,
-) -> Result<(WindowInfo, Option<WindowInfo>, [i32; 4], [i32; 4])> {
+) -> Result<(
+    WindowInfo,
+    Option<WindowInfo>,
+    [i32; 4],
+    [i32; 4],
+    Option<WindowSnapshot>,
+)> {
     let (wx, wy, ww, wh) = work_area_rect();
     let ratio = target_ratio.clamp(0.35, 0.80);
     let target_w = ((ww as f64) * ratio).round() as i32;
@@ -298,6 +313,17 @@ pub fn split_view(
         .max_by_key(|w| (w.is_foreground as i32, w.width * w.height))
         .cloned();
 
+    // Capture whether the chat window was maximized / full-screen BEFORE splitting
+    let chat_snapshot = chat.as_ref().map(|c| {
+        let chwnd = HWND(c.hwnd as *mut core::ffi::c_void);
+        let zoomed = unsafe { IsZoomed(chwnd).as_bool() };
+        let fills_work_area = c.width >= ww - 16 && c.height >= wh - 16;
+        WindowSnapshot {
+            hwnd: c.hwnd,
+            was_maximized: zoomed || fills_work_area,
+        }
+    });
+
     unsafe {
         if let Some(ref c) = chat {
             let chwnd = HWND(c.hwnd as *mut core::ffi::c_void);
@@ -316,7 +342,35 @@ pub fn split_view(
         window_info_from_hwnd(HWND(c.hwnd as *mut core::ffi::c_void), fg).unwrap_or(c)
     });
 
-    Ok((updated_target, updated_chat, target_rect, chat_rect))
+    Ok((
+        updated_target,
+        updated_chat,
+        target_rect,
+        chat_rect,
+        chat_snapshot,
+    ))
+}
+
+/// If the chat window (e.g. Antigravity) was maximized/full-screen before `split_view`,
+/// restores it back to maximized and focuses it cleanly when the task finishes.
+#[cfg(windows)]
+pub fn restore_chat_if_maximized(snap: WindowSnapshot) -> bool {
+    if !snap.was_maximized {
+        return false;
+    }
+    unsafe {
+        let hwnd = HWND(snap.hwnd as *mut core::ffi::c_void);
+        if !IsWindow(hwnd).as_bool() {
+            return false;
+        }
+        let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+        force_foreground(hwnd);
+        thread::sleep(Duration::from_millis(60));
+        if !IsZoomed(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+        }
+        true
+    }
 }
 
 #[cfg(windows)]

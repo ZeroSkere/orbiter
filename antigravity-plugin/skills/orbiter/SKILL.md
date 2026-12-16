@@ -15,7 +15,7 @@ Orbiter is a native Rust MCP server (`orbiter.exe`) engineered to minimize LLM r
      { "action": "split_view", "query": "<target app name>", "target_side": "right", "target_ratio": 0.50 }
      ```
    - This puts **Antigravity chat on the left (50%)**, the **target app on the right (50%)**, focuses the target app, and illuminates the **glowing orange active border** around the target app so the user can watch everything live side-by-side.
-   - When the entire task is finished, call `status(hide_overlay=true)` to turn off the glowing orange border cleanly.
+   - When the entire task is finished, ALWAYS call `status(hide_overlay=true)` — this turns off the glowing orange border AND automatically restores Antigravity back to full-screen/maximized if it was maximized before `split_view` (Claude Computer Use behavior).
 
 1. **Batch actions in a single `act` call (with live HUD & pointer ring enabled).**
    - `hud: true` is enabled by default: Orbiter glides the pointer smoothly (~170 ms) with a bright 58px Rust-orange tracking ring, flashes an amber click ripple, keeps the glowing orange border lit, and shows the active step in the top HUD pill.
