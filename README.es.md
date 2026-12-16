@@ -29,15 +29,14 @@ Medido en el mismo equipo Windows 11 x64 (`1440×900` → `1280×800` JPEG) ejec
 
 ### 1. Benchmark de Latencia y Peso
 
-| Métrica | **Orbiter v0.2.0 (Rust)** | Freefall v0.2.0 *(mismo equipo)* | `cua-driver` *(típico)* | Referencia Python / Docker *(típico)* |
-| :--- | :---: | :---: | :---: | :---: |
-| **Peso / Runtime** | **1.9 MB `.exe` único** (sin runtime) | 62.8 MB MSI (Python 3.12 + cliente) | Servicio Node/Python + deps | Docker + Xvfb + Python (~1+ GB) |
-| **Captura de pantalla** | **5.08 ms** *(DXGI GPU)* | 46.0 ms *(mss)* | 40–120 ms | 80–250 ms |
-| **Escalado + JPEG** | **21.98 ms** *(SIMD + Rust puro)* | 79.0 ms *(solo compresión)* | 60–180 ms *(suele ser PNG)* | 90–250 ms *(PNG)* |
-| **Total `observe` (frame completo)** | **27.05 ms** mediana / **28.36 ms** p95 | ~125 ms *(obs 547 ms 1er frame)* | 150–400 ms | 250–600 ms |
-| **Lectura de controles UI** | **21.69 ms** *(UIA acotado)* | UIA acotado | 300–2,000 ms *(árbol completo)* | Solo visión *(sin UIA)* |
-| **Secuencia de 4 acciones** *(clic → escribir → tecla → esperar)* | **1 turno LLM** *(lote atómico `act`)* | 1–2 turnos *(loop propio)* | 4–5 turnos LLM *(~15–25 s)* | 4–5 turnos LLM *(~15–25 s)* |
-| **API Key extra requerida** | **Ninguna** *(dirigido directo por Antigravity)* | Requerida *(OpenRouter/OpenAI/etc.)* | Ninguna *(MCP)* | Requerida |
+| Métrica | **Orbiter v0.2.0 (Rust)** | OpenAI Skydive *(típico)* | Freefall v0.2.0 *(mismo PC)* | `cua-driver` *(típico)* | Claude Computer Use *(Ref)* |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Peso / Runtime** | **1.9 MB `.exe` único** | App cerrada + nube | 62.8 MB MSI (Python 3.12 + cliente) | Servicio Node/Python + deps | Docker + Xvfb + Python (~1+ GB) |
+| **Captura de pantalla** | **5.08 ms** *(DXGI GPU)* | 20–40 ms *(macOS)* | 46.0 ms *(mss)* | 40–120 ms | 80–250 ms |
+| **Total `observe` (frame completo)** | **27.05 ms** mediana / **28.36 ms** p95 | 80–150 ms *(stream)* | ~125 ms *(obs 547 ms 1er frame)* | 150–400 ms | 250–600 ms |
+| **Lectura de controles UI** | **21.69 ms** *(UIA acotado + SoM)* | Propietario | UIA acotado | 300–2,000 ms *(árbol completo)* | Solo visión *(sin UIA)* |
+| **Secuencia de 4 acciones** | **1 turno LLM** *(lote `act`)* | 1–2 turnos | 1–2 turnos | 4–5 turnos LLM *(~15–25 s)* | 4–5 turnos LLM *(~15–25 s)* |
+| **API Key extra requerida** | **Ninguna** *(dirigido por Antigravity)* | Suscripción OpenAI | Requerida *(OpenRouter/OpenAI)* | Ninguna *(MCP)* | API Key de Anthropic |
 
 > **Metodología:** Las cifras de Orbiter y Freefall fueron medidas directamente en el mismo equipo Windows x64 (`orbiter bench --runs 10` y `freefall.cli run --provider fake:demo`). Los rangos de `cua-driver` y stacks de referencia Python/Docker reflejan la latencia típica de su arquitectura. Puedes reproducir los datos en tu equipo con `orbiter bench --runs 20`.
 

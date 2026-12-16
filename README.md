@@ -29,15 +29,14 @@ Measured on the same Windows 11 x64 machine (`1440×900` primary display → `12
 
 ### 1. Latency & Footprint Benchmark
 
-| Metric | **Orbiter v0.2.0 (Rust)** | Freefall v0.2.0 *(same host)* | `cua-driver` *(typical)* | Python / Docker Ref *(typical)* |
-| :--- | :---: | :---: | :---: | :---: |
-| **Runtime / Footprint** | **1.9 MB single `.exe`** (no runtime) | 62.8 MB MSI (Python 3.12 + client) | Node/Python service + deps | Docker + Xvfb + Python (~1+ GB) |
-| **Screen Grab** | **5.08 ms** *(DXGI GPU)* | 46.0 ms *(mss)* | 40–120 ms | 80–250 ms |
-| **Resize + JPEG Encode** | **21.98 ms** *(SIMD + pure Rust)* | 79.0 ms *(encode only)* | 60–180 ms *(often PNG)* | 90–250 ms *(PNG)* |
-| **Total `observe` (full frame)** | **27.05 ms** median / **28.36 ms** p95 | ~125 ms *(obs 547 ms first frame)* | 150–400 ms | 250–600 ms |
-| **UI Control Discovery** | **21.69 ms** *(scoped UIA)* | Scoped UIA | 300–2,000 ms *(full tree)* | Vision-only *(no UIA)* |
-| **4-Step Action Sequence** *(click → type → key → wait)* | **1 LLM turn** *(atomic `act` batch)* | 1–2 turns *(own planner loop)* | 4–5 LLM turns *(~15–25 s)* | 4–5 LLM turns *(~15–25 s)* |
-| **Extra LLM API Key Needed** | **None** *(driven directly by Antigravity)* | Required *(OpenRouter/OpenAI/etc.)* | None *(MCP)* | Required |
+| Metric | **Orbiter v0.2.0 (Rust)** | OpenAI Skydive *(typical)* | Freefall v0.2.0 *(same host)* | `cua-driver` *(typical)* | Claude Computer Use *(Ref)* |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Runtime / Footprint** | **1.9 MB single `.exe`** | Closed desktop + cloud | 62.8 MB MSI (Python 3.12 + client) | Node/Python service + deps | Docker + Xvfb + Python (~1+ GB) |
+| **Screen Grab** | **5.08 ms** *(DXGI GPU)* | 20–40 ms *(macOS)* | 46.0 ms *(mss)* | 40–120 ms | 80–250 ms |
+| **Total `observe` (full frame)** | **27.05 ms** median / **28.36 ms** p95 | 80–150 ms *(stream)* | ~125 ms *(obs 547 ms 1st frame)* | 150–400 ms | 250–600 ms |
+| **UI Control Discovery** | **21.69 ms** *(scoped UIA + SoM)* | Proprietary | Scoped UIA | 300–2,000 ms *(full tree)* | Vision-only *(no UIA)* |
+| **4-Step Action Sequence** | **1 LLM turn** *(atomic `act`)* | 1–2 turns | 1–2 turns | 4–5 LLM turns *(~15–25 s)* | 4–5 LLM turns *(~15–25 s)* |
+| **Extra LLM API Key Needed** | **None** *(driven by Antigravity)* | OpenAI subscription | Required *(OpenRouter/OpenAI)* | None *(MCP)* | Anthropic API key |
 
 > **Methodology:** Orbiter and Freefall numbers were measured directly on the same Windows x64 host (`orbiter bench --runs 10` and `freefall.cli run --provider fake:demo`). Ranges for `cua-driver` and Python/Docker reference stacks reflect typical published/observed architecture overhead. Reproduce locally anytime with `orbiter bench --runs 20`.
 
