@@ -19,18 +19,39 @@
 
 Inspirado en **Claude Computer Use** (rejilla lógica escalada, lotes de acciones en un solo turno, zoom de precisión por región) y **OpenAI Skydive / Freefall** (captura por GPU, detección de cambios en pantalla, UI Automation acotado, freno de emergencia `Esc × 2` y protección de campos de contraseña) — compilado en un único ejecutable nativo de Windows de **~1.9 MB** sin Python, Node.js ni Electron.
 
-## Rendimiento Medido (Windows x64, 1440×900 → 1280×800 JPEG)
+## Rendimiento Medido y Comparativa de Benchmarks
 
-Medido con `orbiter bench --runs 10`:
+Medido en el mismo equipo Windows 11 x64 (`1440×900` → `1280×800` JPEG) ejecutando `orbiter bench --runs 10` y `freefall run --provider fake:demo`:
 
-| Etapa | Mediana | p95 |
-| :--- | ---: | ---: |
-| Captura de pantalla GPU (`DXGI Desktop Duplication`) | **5.08 ms** | 5.25 ms |
-| Escalado SIMD (`fast_image_resize`) | **7.58 ms** | 7.90 ms |
-| Compresión JPEG (`jpeg-encoder`, ~88 KB) | **14.40 ms** | 15.43 ms |
-| **Total `observe` (captura + resize + JPEG)** | **27.05 ms** | **28.36 ms** |
-| `ui_map` acotado (`IUIAutomation`, ventana activa) | **21.69 ms** | 22.18 ms |
-| Tamaño del binario (`target/release/orbiter.exe`) | **1.9 MB** | — |
+### 1. Benchmark de Latencia y Peso
+
+| Métrica | **Orbiter v0.2.0 (Rust)** | Freefall v0.2.0 *(mismo equipo)* | `cua-driver` *(típico)* | Referencia Python / Docker *(típico)* |
+| :--- | :---: | :---: | :---: | :---: |
+| **Peso / Runtime** | **1.9 MB `.exe` único** (sin runtime) | 62.8 MB MSI (Python 3.12 + cliente) | Servicio Node/Python + deps | Docker + Xvfb + Python (~1+ GB) |
+| **Captura de pantalla** | **5.08 ms** *(DXGI GPU)* | 46.0 ms *(mss)* | 40–120 ms | 80–250 ms |
+| **Escalado + JPEG** | **21.98 ms** *(SIMD + Rust puro)* | 79.0 ms *(solo compresión)* | 60–180 ms *(suele ser PNG)* | 90–250 ms *(PNG)* |
+| **Total `observe` (frame completo)** | **27.05 ms** mediana / **28.36 ms** p95 | ~125 ms *(obs 547 ms 1er frame)* | 150–400 ms | 250–600 ms |
+| **Lectura de controles UI** | **21.69 ms** *(UIA acotado)* | UIA acotado | 300–2,000 ms *(árbol completo)* | Solo visión *(sin UIA)* |
+| **Secuencia de 4 acciones** *(clic → escribir → tecla → esperar)* | **1 turno LLM** *(lote atómico `act`)* | 1–2 turnos *(loop propio)* | 4–5 turnos LLM *(~15–25 s)* | 4–5 turnos LLM *(~15–25 s)* |
+| **API Key extra requerida** | **Ninguna** *(dirigido directo por Antigravity)* | Requerida *(OpenRouter/OpenAI/etc.)* | Ninguna *(MCP)* | Requerida |
+
+> **Metodología:** Las cifras de Orbiter y Freefall fueron medidas directamente en el mismo equipo Windows x64 (`orbiter bench --runs 10` y `freefall.cli run --provider fake:demo`). Los rangos de `cua-driver` y stacks de referencia Python/Docker reflejan la latencia típica de su arquitectura. Puedes reproducir los datos en tu equipo con `orbiter bench --runs 20`.
+
+### 2. Matriz de Velocidad, Seguridad y Efectividad
+
+| Capacidad | **Orbiter v0.2.0** | Claude Computer Use (Ref) | OpenAI Skydive / Freefall | `cua-driver` |
+| :--- | :---: | :---: | :---: | :---: |
+| Binario nativo compilado en Rust (<2 MB) | ✅ | ❌ | ⚠️ Parcial *(cerebro Python)* | ❌ |
+| Captura GPU `DXGI Desktop Duplication` + fallback `BitBlt` | ✅ | ❌ | ❌ *(mss)* | ❌ |
+| Batching atómico multi-acción (`act` + `observe_after`) | ✅ | ⚠️ 1 acción/turno | ✅ | ❌ |
+| `wait_change` por eventos (sin esperas ciegas) | ✅ | ❌ | ✅ | ❌ |
+| Grounding híbrido (`IUIAutomation` + Set-of-Marks `[1]..[N]`) | ✅ | ❌ *(solo píxeles)* | ⚠️ Solo UIA | ⚠️ Árbol completo lento |
+| Zoom de precisión por región (`observe(region=...)`) | ✅ | ✅ | ❌ | ⚠️ Herramienta aparte |
+| Pantalla dividida automática (`split_view`) | ✅ | ❌ | ❌ | ❌ |
+| HUD visual *click-through* + aro suave del puntero | ✅ | ❌ | ⚠️ Solo dibujos en macOS | ⚠️ Overlay pesado |
+| Freno de emergencia `Esc × 2` + liberación de teclas | ✅ | ❌ | ✅ | ❌ |
+| Protección de campos de contraseña (`IsPassword`) | ✅ | ❌ | ✅ | ❌ |
+| Diseñado exclusivamente para Antigravity (Plugin MCP nativo) | ✅ | ❌ | ❌ | ⚠️ Genérico |
 
 ## Por qué Orbiter es más rápido que otros drivers de escritorio
 

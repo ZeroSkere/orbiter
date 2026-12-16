@@ -19,18 +19,39 @@
 
 Inspired by **Claude Computer Use** (scaled logical grid, batched action loops, precision region zoom) and **OpenAI Skydive / Freefall** (GPU capture, frame change detection, scoped UI Automation, `Esc × 2` hardware kill-switch, password field protection) — compiled into a single **~1.8 MB** Windows executable with **zero Python, Node.js, or Electron overhead**.
 
-## Measured Performance (Windows x64, 1440×900 → 1280×800 JPEG)
+## Measured Performance & Benchmark Comparison
 
-Measured with `orbiter bench --runs 10`:
+Measured on the same Windows 11 x64 machine (`1440×900` primary display → `1280×800` JPEG) via `orbiter bench --runs 10` and `freefall run --provider fake:demo`:
 
-| Stage | Median | p95 |
-| :--- | ---: | ---: |
-| GPU screen grab (`DXGI Desktop Duplication`) | **5.08 ms** | 5.25 ms |
-| SIMD resize (`fast_image_resize`) | **7.58 ms** | 7.90 ms |
-| JPEG encode (`jpeg-encoder`, ~88 KB) | **14.40 ms** | 15.43 ms |
-| **Total `observe` (grab + resize + JPEG)** | **27.05 ms** | **28.36 ms** |
-| Scoped `ui_map` (`IUIAutomation`, active window) | **21.69 ms** | 22.18 ms |
-| Binary size (`target/release/orbiter.exe`) | **1.8 MB** | — |
+### 1. Latency & Footprint Benchmark
+
+| Metric | **Orbiter v0.2.0 (Rust)** | Freefall v0.2.0 *(same host)* | `cua-driver` *(typical)* | Python / Docker Ref *(typical)* |
+| :--- | :---: | :---: | :---: | :---: |
+| **Runtime / Footprint** | **1.9 MB single `.exe`** (no runtime) | 62.8 MB MSI (Python 3.12 + client) | Node/Python service + deps | Docker + Xvfb + Python (~1+ GB) |
+| **Screen Grab** | **5.08 ms** *(DXGI GPU)* | 46.0 ms *(mss)* | 40–120 ms | 80–250 ms |
+| **Resize + JPEG Encode** | **21.98 ms** *(SIMD + pure Rust)* | 79.0 ms *(encode only)* | 60–180 ms *(often PNG)* | 90–250 ms *(PNG)* |
+| **Total `observe` (full frame)** | **27.05 ms** median / **28.36 ms** p95 | ~125 ms *(obs 547 ms first frame)* | 150–400 ms | 250–600 ms |
+| **UI Control Discovery** | **21.69 ms** *(scoped UIA)* | Scoped UIA | 300–2,000 ms *(full tree)* | Vision-only *(no UIA)* |
+| **4-Step Action Sequence** *(click → type → key → wait)* | **1 LLM turn** *(atomic `act` batch)* | 1–2 turns *(own planner loop)* | 4–5 LLM turns *(~15–25 s)* | 4–5 LLM turns *(~15–25 s)* |
+| **Extra LLM API Key Needed** | **None** *(driven directly by Antigravity)* | Required *(OpenRouter/OpenAI/etc.)* | None *(MCP)* | Required |
+
+> **Methodology:** Orbiter and Freefall numbers were measured directly on the same Windows x64 host (`orbiter bench --runs 10` and `freefall.cli run --provider fake:demo`). Ranges for `cua-driver` and Python/Docker reference stacks reflect typical published/observed architecture overhead. Reproduce locally anytime with `orbiter bench --runs 20`.
+
+### 2. Speed, Safety & Effectiveness Matrix
+
+| Capability | **Orbiter v0.2.0** | Claude Computer Use (Ref) | OpenAI Skydive / Freefall | `cua-driver` |
+| :--- | :---: | :---: | :---: | :---: |
+| Native compiled Rust binary (<2 MB) | ✅ | ❌ | ⚠️ Partial *(Python brain)* | ❌ |
+| GPU Desktop Duplication (`DXGI`) + `BitBlt` fallback | ✅ | ❌ | ❌ *(mss)* | ❌ |
+| Atomic multi-action batching (`act` + `observe_after`) | ✅ | ⚠️ Single tool/turn | ✅ | ❌ |
+| Event-driven `wait_change` (no blind sleeps) | ✅ | ❌ | ✅ | ❌ |
+| Hybrid Grounding (`IUIAutomation` + Set-of-Marks `[1]..[N]`) | ✅ | ❌ *(pixels only)* | ⚠️ UIA only | ⚠️ Slow full tree |
+| Precision Region Zoom (`observe(region=...)`) | ✅ | ✅ | ❌ | ⚠️ Separate tool |
+| Auto Side-by-Side Split View (`split_view`) | ✅ | ❌ | ❌ | ❌ |
+| Live Click-Through HUD + Smooth Pointer Ring | ✅ | ❌ | ⚠️ macOS drawings only | ⚠️ Heavy overlay |
+| Hardware `Esc × 2` Kill-Switch + Input Release | ✅ | ❌ | ✅ | ❌ |
+| Password Field (`IsPassword`) Privacy Guard | ✅ | ❌ | ✅ | ❌ |
+| Built Exclusively for Antigravity (Native MCP Plugin) | ✅ | ❌ | ❌ | ⚠️ Generic |
 
 ## Why Orbiter is Faster than Generic Desktop Drivers
 
