@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
@@ -887,7 +887,12 @@ fn resolve_window(hwnd_val: Option<isize>, query: Option<&str>) -> Result<Window
 }
 
 pub fn launch_app(command: &str, args: &[String]) -> Result<u32> {
-    let child = Command::new(command).args(args).spawn()?;
+    let child = Command::new(command)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
     Ok(child.id())
 }
 
