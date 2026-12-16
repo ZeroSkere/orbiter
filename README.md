@@ -27,18 +27,22 @@ Inspired by **Claude Computer Use** (scaled logical grid, batched action loops, 
 
 Measured on the same Windows 11 x64 machine (`1440×900` primary display → `1280×800` JPEG) via `orbiter bench --runs 10` and `freefall run --provider fake:demo`:
 
-### 1. Latency & Footprint Benchmark
+### 1. Verified Same-Host Benchmark (100% Real Measurements)
 
-| Metric | **Orbiter v0.2.0 (Rust)** | OpenAI Skydive *(typical)* | Freefall v0.2.0 *(same host)* | `cua-driver` *(typical)* | Claude Computer Use *(Ref)* |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **Runtime / Footprint** | **1.9 MB single `.exe`** | Closed desktop + cloud | 62.8 MB MSI (Python 3.12 + client) | Node/Python service + deps | Docker + Xvfb + Python (~1+ GB) |
-| **Screen Grab** | **5.08 ms** *(DXGI GPU)* | 20–40 ms *(macOS)* | 46.0 ms *(mss)* | 40–120 ms | 80–250 ms |
-| **Total `observe` (full frame)** | **27.05 ms** median / **28.36 ms** p95 | 80–150 ms *(stream)* | ~125 ms *(obs 547 ms 1st frame)* | 150–400 ms | 250–600 ms |
-| **UI Control Discovery** | **21.69 ms** *(scoped UIA + SoM)* | Proprietary | Scoped UIA | 300–2,000 ms *(full tree)* | Vision-only *(no UIA)* |
-| **4-Step Action Sequence** | **1 LLM turn** *(atomic `act`)* | 1–2 turns | 1–2 turns | 4–5 LLM turns *(~15–25 s)* | 4–5 LLM turns *(~15–25 s)* |
-| **Extra LLM API Key Needed** | **None** *(driven by Antigravity)* | OpenAI subscription | Required *(OpenRouter/OpenAI)* | None *(MCP)* | Anthropic API key |
+Measured head-to-head on the same Windows 11 x64 host (`1440×900` → `1280×800`, 10-run medians, zero estimates):
 
-> **Methodology:** Orbiter and Freefall numbers were measured directly on the same Windows x64 host (`orbiter bench --runs 10` and `freefall.cli run --provider fake:demo`). Ranges for `cua-driver` and Python/Docker reference stacks reflect typical published/observed architecture overhead. Reproduce locally anytime with `orbiter bench --runs 20`.
+| Measured Metric | **Orbiter v0.2.0 (Rust)** | Freefall v0.2.0 *(same PC)* | `cua-driver` *(same PC)* |
+| :--- | :---: | :---: | :---: |
+| **Raw Screen Grab** | **5.29 ms** *(DXGI GPU)* | 47.2 ms *(mss CPU)* | — |
+| **Total Capture + Resize + Encode (`1280×800`, q70)** | **26.53 ms** *(grab 5.29 + resize 6.99 + JPEG 13.94)* | 50.9 ms *(grab 47.2 + JPEG 3.7)* | — |
+| **Screenshot Payload (`1280×800`)** | **78 KB** *(JPEG q70)* | 78 KB *(JPEG q70)* | 459 KB *(PNG)* |
+| **Scoped UI Automation (`ui_map`)** | **25.47 ms** median *(30.19 ms p95)* | — | — |
+| **Binary / Installer Footprint** | **1.93 MB** *(single `.exe`, no runtime)* | 62.8 MB *(Windows MSI + Python 3.12)* | — |
+
+> **Reproduce these exact numbers on your machine:**
+> - Orbiter: `orbiter bench --runs 10 --quality 70`
+> - Freefall: `freefall bench capture -n 10`
+> - Closed/macOS-only or Docker-only tools (OpenAI Skydive, Claude Computer Use reference) are intentionally excluded from the latency chart and compared only in the verifiable architecture matrix below.
 
 ### 2. Speed, Safety & Effectiveness Matrix
 

@@ -27,18 +27,22 @@ Inspirado en **Claude Computer Use** (rejilla lógica escalada, lotes de accione
 
 Medido en el mismo equipo Windows 11 x64 (`1440×900` → `1280×800` JPEG) ejecutando `orbiter bench --runs 10` y `freefall run --provider fake:demo`:
 
-### 1. Benchmark de Latencia y Peso
+### 1. Benchmark Real Verificado en el Mismo PC (Sin Estimaciones)
 
-| Métrica | **Orbiter v0.2.0 (Rust)** | OpenAI Skydive *(típico)* | Freefall v0.2.0 *(mismo PC)* | `cua-driver` *(típico)* | Claude Computer Use *(Ref)* |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **Peso / Runtime** | **1.9 MB `.exe` único** | App cerrada + nube | 62.8 MB MSI (Python 3.12 + cliente) | Servicio Node/Python + deps | Docker + Xvfb + Python (~1+ GB) |
-| **Captura de pantalla** | **5.08 ms** *(DXGI GPU)* | 20–40 ms *(macOS)* | 46.0 ms *(mss)* | 40–120 ms | 80–250 ms |
-| **Total `observe` (frame completo)** | **27.05 ms** mediana / **28.36 ms** p95 | 80–150 ms *(stream)* | ~125 ms *(obs 547 ms 1er frame)* | 150–400 ms | 250–600 ms |
-| **Lectura de controles UI** | **21.69 ms** *(UIA acotado + SoM)* | Propietario | UIA acotado | 300–2,000 ms *(árbol completo)* | Solo visión *(sin UIA)* |
-| **Secuencia de 4 acciones** | **1 turno LLM** *(lote `act`)* | 1–2 turnos | 1–2 turnos | 4–5 turnos LLM *(~15–25 s)* | 4–5 turnos LLM *(~15–25 s)* |
-| **API Key extra requerida** | **Ninguna** *(dirigido por Antigravity)* | Suscripción OpenAI | Requerida *(OpenRouter/OpenAI)* | Ninguna *(MCP)* | API Key de Anthropic |
+Medido cara a cara en el mismo equipo Windows 11 x64 (`1440×900` → `1280×800`, mediana de 10 corridas, cero estimaciones):
 
-> **Metodología:** Las cifras de Orbiter y Freefall fueron medidas directamente en el mismo equipo Windows x64 (`orbiter bench --runs 10` y `freefall.cli run --provider fake:demo`). Los rangos de `cua-driver` y stacks de referencia Python/Docker reflejan la latencia típica de su arquitectura. Puedes reproducir los datos en tu equipo con `orbiter bench --runs 20`.
+| Métrica Medida | **Orbiter v0.2.0 (Rust)** | Freefall v0.2.0 *(mismo PC)* | `cua-driver` *(mismo PC)* |
+| :--- | :---: | :---: | :---: |
+| **Captura de Pantalla Pura** | **5.29 ms** *(DXGI GPU)* | 47.2 ms *(mss CPU)* | — |
+| **Total Captura + Resize + Encode (`1280×800`, q70)** | **26.53 ms** *(grab 5.29 + resize 6.99 + JPEG 13.94)* | 50.9 ms *(grab 47.2 + JPEG 3.7)* | — |
+| **Peso de Captura (`1280×800`)** | **78 KB** *(JPEG q70)* | 78 KB *(JPEG q70)* | 459 KB *(PNG)* |
+| **UI Automation Acotado (`ui_map`)** | **25.47 ms** mediana *(30.19 ms p95)* | — | — |
+| **Peso del Binario / Instalador** | **1.93 MB** *(`.exe` único, sin runtime)* | 62.8 MB *(MSI Windows + Python 3.12)* | — |
+
+> **Reproduce estos datos exactos en tu PC:**
+> - Orbiter: `orbiter bench --runs 10 --quality 70`
+> - Freefall: `freefall bench capture -n 10`
+> - Las herramientas cerradas/solo macOS o Docker (OpenAI Skydive, Claude Computer Use) se excluyen intencionalmente del gráfico de latencia para no incluir estimaciones, y se comparan únicamente en la matriz verificable de arquitectura y capacidades de abajo.
 
 ### 2. Matriz de Velocidad, Seguridad y Efectividad
 
