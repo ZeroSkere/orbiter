@@ -7,9 +7,17 @@ description: Ultra-low-latency native Rust computer-use engine for Windows built
 
 Orbiter is a native Rust MCP server (`orbiter.exe`) engineered to minimize LLM round-trips and screen-capture latency.
 
-## Golden Rules for Maximum Speed
+## Golden Rules for Maximum Speed & Visibility
 
-1. **Batch actions in a single `act` call.**
+0. **Always arrange side-by-side workspace first (`split_view`).**
+   - At the start of any desktop automation task, call:
+     ```json
+     { "action": "split_view", "query": "<target app name>", "target_side": "left", "target_ratio": 0.62 }
+     ```
+   - This puts the target application cleanly on the left (62%) and the Antigravity chat window on the right (38%) so the user can watch both the live actions and the chat side-by-side without overlap.
+
+1. **Batch actions in a single `act` call (with live HUD & pointer ring enabled).**
+   - `hud: true` is enabled by default: Orbiter glides the pointer smoothly with a glowing Rust-orange ring, flashes a click halo, and shows the live action in a click-through HUD pill at the top of the screen.
    - Never make separate tool calls for click → type → Enter → screenshot.
    - Instead, send one `act` call with:
      ```json

@@ -34,8 +34,10 @@ use windows::Win32::{
             EnumWindows, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
             GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
             IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
-            SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-            SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WM_CLOSE,
+            SystemParametersInfoW, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
+            SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA,
+            SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+            WM_CLOSE,
         },
     },
 };
@@ -110,6 +112,129 @@ fn to_virtual_abs(phys_x: i32, phys_y: i32) -> (i32, i32) {
             .round() as i32;
         (nx, ny)
     }
+}
+
+/// Returns the primary display work area `(x, y, width, height)` excluding the Windows taskbar.
+#[cfg(windows)]
+pub fn work_area_rect() -> (i32, i32, i32, i32) {
+    let mut rect = RECT::default();
+    unsafe {
+        if SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(&mut rect as *mut RECT as *mut core::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+        {
+            return (
+                rect.left,
+                rect.top,
+                (rect.right - rect.left).max(320),
+                (rect.bottom - rect.top).max(240),
+            );
+        }
+        (
+            0,
+            0,
+            GetSystemMetrics(SM_CXSCREEN).max(640),
+            GetSystemMetrics(SM_CYSCREEN).max(480),
+        )
+    }
+}
+
+#[cfg(not(windows))]
+pub fn work_area_rect() -> (i32, i32, i32, i32) {
+    (0, 0, 1280, 720)
+}
+
+/// Smooth ease-out cubic pointer glide so the user visibly sees Orbiter move to its target (~80ms).
+#[cfg(windows)]
+pub fn mouse_move_smooth<F>(to_x: i32, to_y: i32, mut on_step: F) -> Result<()>
+where
+    F: FnMut(i32, i32),
+{
+    let (from_x, from_y) = cursor_position();
+    let dist = (((to_x - from_x) as f64).hypot((to_y - from_y) as f64)) as i32;
+    if dist < 12 {
+        mouse_move(to_x, to_y)?;
+        on_step(to_x, to_y);
+        return Ok(());
+    }
+
+    let steps: u32 = if dist > 300 { 10 } else { 7 };
+    for i in 1..=steps {
+        let t = i as f64 / steps as f64;
+        // Ease-out cubic: fast start, smooth landing
+        let eased = 1.0 - (1.0 - t).powi(3);
+        let cx = from_x + ((to_x - from_x) as f64 * eased).round() as i32;
+        let cy = from_y + ((to_y - from_y) as f64 * eased).round() as i32;
+        mouse_move(cx, cy)?;
+        on_step(cx, cy);
+        thread::sleep(Duration::from_millis(8));
+    }
+    Ok(())
+}
+
+/// Side-by-side split screen: puts the target application on one side (default left 62%)
+/// and the Antigravity chat window on the opposite side (default right 38%), respecting the taskbar.
+#[cfg(windows)]
+pub fn split_view(
+    target_hwnd: Option<isize>,
+    target_query: Option<&str>,
+    chat_query: Option<&str>,
+    target_side: &str,
+    target_ratio: f64,
+) -> Result<(WindowInfo, Option<WindowInfo>, [i32; 4], [i32; 4])> {
+    let (wx, wy, ww, wh) = work_area_rect();
+    let ratio = target_ratio.clamp(0.35, 0.80);
+    let target_w = ((ww as f64) * ratio).round() as i32;
+    let chat_w = ww - target_w;
+
+    let (target_rect, chat_rect) = if target_side.eq_ignore_ascii_case("right") {
+        ([wx + chat_w, wy, target_w, wh], [wx, wy, chat_w, wh])
+    } else {
+        ([wx, wy, target_w, wh], [wx + target_w, wy, chat_w, wh])
+    };
+
+    let target = resolve_window(target_hwnd, target_query)?;
+    let chat_q = chat_query.unwrap_or("Antigravity");
+    let chat = list_windows().into_iter().find(|w| {
+        w.hwnd != target.hwnd
+            && (w.process.to_ascii_lowercase().contains(&chat_q.to_ascii_lowercase())
+                || w.title.to_ascii_lowercase().contains(&chat_q.to_ascii_lowercase()))
+    });
+
+    unsafe {
+        if let Some(ref c) = chat {
+            let chwnd = HWND(c.hwnd as *mut core::ffi::c_void);
+            let _ = ShowWindow(chwnd, SW_RESTORE);
+            let _ = SetWindowPos(
+                chwnd,
+                HWND::default(),
+                chat_rect[0],
+                chat_rect[1],
+                chat_rect[2],
+                chat_rect[3],
+                SWP_NOZORDER,
+            );
+        }
+
+        let thwnd = HWND(target.hwnd as *mut core::ffi::c_void);
+        let _ = ShowWindow(thwnd, SW_RESTORE);
+        SetWindowPos(
+            thwnd,
+            HWND::default(),
+            target_rect[0],
+            target_rect[1],
+            target_rect[2],
+            target_rect[3],
+            SWP_NOZORDER,
+        )?;
+        let _ = SetForegroundWindow(thwnd);
+    }
+
+    Ok((target, chat, target_rect, chat_rect))
 }
 
 #[cfg(windows)]

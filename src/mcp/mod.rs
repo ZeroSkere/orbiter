@@ -1,5 +1,6 @@
 use crate::capture::{CaptureEngine, LogicalRect};
 use crate::input::{self, MouseButton};
+use crate::overlay::VisualOverlay;
 use crate::safety::KillSwitch;
 use crate::uia::UiaEngine;
 use anyhow::{anyhow, Result};
@@ -16,6 +17,7 @@ pub struct OrbiterState {
     pub capture: CaptureEngine,
     pub uia: UiaEngine,
     pub kill_switch: KillSwitch,
+    pub overlay: VisualOverlay,
 }
 
 impl OrbiterState {
@@ -25,6 +27,7 @@ impl OrbiterState {
             capture: CaptureEngine::new(max_width),
             uia: UiaEngine::new(),
             kill_switch: KillSwitch::start(),
+            overlay: VisualOverlay::start(),
         }
     }
 }
@@ -222,6 +225,7 @@ fn tool_definitions() -> Value {
                     },
                     "observe_after": { "type": "boolean", "description": "Capture and return a post-action screenshot in the same response (default true)." },
                     "som_after": { "type": "boolean", "description": "Include Set-of-Marks overlay on the post-action screenshot (default false)." },
+                    "hud": { "type": "boolean", "description": "Show live click-through action HUD pill, smooth pointer glide, and click halo ring (default true)." },
                     "dry_run": { "type": "boolean", "description": "Simulate without injecting real input (default false)." }
                 },
                 "required": ["actions"]
@@ -229,16 +233,19 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "windows",
-            "description": "List open windows, focus/minimize/maximize/restore/close/move_resize a window, or launch an application (<5ms Win32 API).",
+            "description": "List open windows, arrange side-by-side split_view (target app on one side, Antigravity chat on the other), focus/minimize/maximize/restore/close/move_resize a window, or launch an application (<5ms Win32 API).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "focus", "minimize", "maximize", "restore", "close", "move_resize", "launch"]
+                        "enum": ["list", "split_view", "focus", "minimize", "maximize", "restore", "close", "move_resize", "launch"]
                     },
                     "hwnd": { "type": "integer", "description": "Window handle from windows(action=list)." },
-                    "query": { "type": "string", "description": "Case-insensitive substring matching window title or process name." },
+                    "query": { "type": "string", "description": "Case-insensitive substring matching target window title or process name." },
+                    "chat_query": { "type": "string", "description": "For split_view: substring matching the chat window (default 'Antigravity')." },
+                    "target_side": { "type": "string", "enum": ["left", "right"], "description": "For split_view: which side to place the target app (default 'left')." },
+                    "target_ratio": { "type": "number", "description": "For split_view: fraction of screen width for target app, 0.35-0.80 (default 0.62)." },
                     "rect": { "type": "array", "items": { "type": "integer" }, "description": "[x, y, width, height] for move_resize." },
                     "command": { "type": "string", "description": "Executable or command to launch (for action=launch)." },
                     "args": { "type": "array", "items": { "type": "string" }, "description": "Arguments for action=launch." }
@@ -380,6 +387,7 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
         .get("som_after")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let hud = args.get("hud").and_then(|v| v.as_bool()).unwrap_or(true);
     let dry_run = args
         .get("dry_run")
         .and_then(|v| v.as_bool())
@@ -396,8 +404,17 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
             break;
         }
 
-        let step_desc = execute_single_action(state, act, dry_run)?;
+        if hud && !dry_run {
+            let label = format_action_hud(idx + 1, actions.len(), act);
+            state.overlay.show_action(label);
+        }
+
+        let step_desc = execute_single_action(state, act, dry_run, hud)?;
         executed.push(json!({ "step": idx + 1, "action": act.kind, "detail": step_desc }));
+    }
+
+    if hud && !dry_run {
+        state.overlay.hide();
     }
 
     let batch_ms = (t_batch.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
@@ -486,13 +503,60 @@ fn resolve_target_xy(state: &OrbiterState, act: &ActionItem) -> Result<(i32, i32
     }
 }
 
-fn execute_single_action(state: &mut OrbiterState, act: &ActionItem, dry_run: bool) -> Result<String> {
+fn format_action_hud(step: usize, total: usize, act: &ActionItem) -> String {
+    let prefix = format!("ORBITER [{step}/{total}]");
+    match act.kind.as_str() {
+        "click" | "double_click" | "right_click" | "move" => {
+            if let Some(id) = act.element_id {
+                format!("{prefix}  {} #{}", act.kind, id)
+            } else {
+                format!(
+                    "{prefix}  {} ({},{})",
+                    act.kind,
+                    act.x.unwrap_or(0),
+                    act.y.unwrap_or(0)
+                )
+            }
+        }
+        "type" => {
+            let preview: String = act
+                .text
+                .as_deref()
+                .unwrap_or("")
+                .chars()
+                .take(26)
+                .collect();
+            format!("{prefix}  type \"{preview}\"")
+        }
+        "key" => format!("{prefix}  key {}", act.key.as_deref().unwrap_or("")),
+        "hotkey" => format!(
+            "{prefix}  hotkey {}",
+            act.keys.as_deref().unwrap_or(&[]).join("+")
+        ),
+        "scroll" => format!("{prefix}  scroll dy={}", act.dy.unwrap_or(-3)),
+        "drag" => format!("{prefix}  drag"),
+        "wait_change" => format!("{prefix}  waiting for UI..."),
+        other => format!("{prefix}  {other}"),
+    }
+}
+
+fn execute_single_action(
+    state: &mut OrbiterState,
+    act: &ActionItem,
+    dry_run: bool,
+    hud: bool,
+) -> Result<String> {
     match act.kind.as_str() {
         "move" => {
             let (lx, ly) = resolve_target_xy(state, act)?;
             let (px, py) = state.capture.logical_to_physical(lx, ly);
             if !dry_run {
-                input::mouse_move(px, py)?;
+                if hud {
+                    let ov = state.overlay.clone();
+                    input::mouse_move_smooth(px, py, |cx, cy| ov.move_ring(cx, cy, false))?;
+                } else {
+                    input::mouse_move(px, py)?;
+                }
             }
             Ok(format!("move logical=({lx},{ly}) phys=({px},{py})"))
         }
@@ -505,7 +569,15 @@ fn execute_single_action(state: &mut OrbiterState, act: &ActionItem, dry_run: bo
                 _ => (MouseButton::Left, 1),
             };
             if !dry_run {
+                if hud {
+                    let ov = state.overlay.clone();
+                    input::mouse_move_smooth(px, py, |cx, cy| ov.move_ring(cx, cy, false))?;
+                    state.overlay.move_ring(px, py, true);
+                }
                 input::mouse_click(px, py, btn, clicks)?;
+                if hud {
+                    thread::sleep(Duration::from_millis(85));
+                }
             }
             Ok(format!("{} logical=({lx},{ly}) phys=({px},{py})", act.kind))
         }
@@ -617,6 +689,29 @@ fn tool_windows(args: Value) -> Result<Vec<Value>> {
 
     let result = match action {
         "list" => json!({ "windows": input::list_windows() }),
+        "split_view" => {
+            let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).map(|v| v as isize);
+            let query = args.get("query").and_then(|v| v.as_str());
+            let chat_query = args.get("chat_query").and_then(|v| v.as_str());
+            let side = args
+                .get("target_side")
+                .and_then(|v| v.as_str())
+                .unwrap_or("left");
+            let ratio = args
+                .get("target_ratio")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.62);
+            let (target, chat, target_rect, chat_rect) =
+                input::split_view(hwnd, query, chat_query, side, ratio)?;
+            json!({
+                "status": "ok",
+                "action": "split_view",
+                "target": target,
+                "target_rect": target_rect,
+                "chat": chat,
+                "chat_rect": chat_rect
+            })
+        }
         "launch" => {
             let cmd = args
                 .get("command")

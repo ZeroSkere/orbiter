@@ -34,13 +34,15 @@ Measured with `orbiter bench --runs 10`:
 2. **GPU Capture + Change Detection**: DirectX (`DXGI Desktop Duplication`) with automatic `BitBlt` fallback, zero-copy static-frame reuse, and `wait_change` sub-millisecond frame hashing so the agent never wastes seconds on blind sleeps.
 3. **Hybrid Grounding (`ui_map` + Set-of-Marks)**: Scoped Windows UI Automation scans interactive controls in the foreground window in ~22 ms and can render `[1]..[N]` badges directly onto the JPEG (`observe(som=true)`) for zero-guesswork `element_id` clicks.
 4. **Precision Region Zoom**: `observe(region={x,y,width,height})` returns a crisp high-res crop for reading small text or dense UI toolbars.
-5. **Hardware-Level Safety**: Pressing **`Esc` twice within 600 ms** immediately aborts any running action batch and releases all held keys and mouse buttons. `ui_map` never reads `IsPassword` fields.
+5. **Side-by-Side Split View (`windows(action="split_view")`)**: Automatically places the target application on the left (62%) and the Antigravity chat on the right (38%), respecting the Windows taskbar so you can watch both side-by-side.
+6. **Live Visual Agent HUD & Pointer Ring (`hud: true`)**: Smooth ease-out pointer glide, glowing Rust-orange cursor ring with amber click halo, and a click-through top HUD pill showing the active step in real time without stealing focus.
+7. **Hardware-Level Safety**: Pressing **`Esc` twice within 600 ms** immediately aborts any running action batch and releases all held keys and mouse buttons. `ui_map` never reads `IsPassword` fields.
 
 ## MCP Tools (6 Compact Tools)
 
 - `observe` — Fast GPU/GDI JPEG capture (full screen or `region` zoom, optional `som: true` and `ui_map: true`).
 - `act` — Atomic batch of `click`, `double_click`, `right_click`, `move`, `drag`, `scroll`, `type`, `key`, `hotkey`, `wait_change`, `sleep` (supports `element_id`, `dry_run`, and `observe_after`).
-- `windows` — Instant Win32 window listing, `focus`, `minimize`, `maximize`, `restore`, `close`, `move_resize`, and `launch`.
+- `windows` — Instant Win32 window listing, `split_view` (app + Antigravity side-by-side), `focus`, `minimize`, `maximize`, `restore`, `close`, `move_resize`, and `launch`.
 - `ui_map` — Scoped interactive UI Automation snapshot of the foreground (or target) window.
 - `clipboard` — Native Win32 UTF-16 clipboard `get` / `set`.
 - `status` — Display scaling, capture backend, UIA readiness, and kill-switch state.

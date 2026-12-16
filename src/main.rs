@@ -1,6 +1,7 @@
 mod capture;
 mod input;
 mod mcp;
+mod overlay;
 mod safety;
 mod uia;
 
