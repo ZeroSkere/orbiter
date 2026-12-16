@@ -33,11 +33,11 @@ use windows::Win32::{
         WindowsAndMessaging::{
             BringWindowToTop, EnumWindows, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
             GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-            IsIconic, IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
-            SystemParametersInfoW, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
-            SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA,
-            SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-            WM_CLOSE,
+            IsIconic, IsWindowVisible, IsZoomed, MoveWindow, PostMessageW, SetForegroundWindow,
+            SetWindowPos, ShowWindow, SystemParametersInfoW, SM_CXSCREEN, SM_CXVIRTUALSCREEN,
+            SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA,
+            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MAXIMIZE,
+            SW_MINIMIZE, SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CLOSE,
         },
     },
 };
@@ -225,6 +225,32 @@ where
     Ok(())
 }
 
+#[cfg(windows)]
+unsafe fn snap_window_to_rect(hwnd: HWND, rect: [i32; 4]) {
+    if IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool() {
+        let _ = ShowWindow(hwnd, SW_RESTORE);
+        thread::sleep(Duration::from_millis(90));
+    }
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED;
+    let _ = SetWindowPos(hwnd, HWND::default(), rect[0], rect[1], rect[2], rect[3], flags);
+    let _ = MoveWindow(hwnd, rect[0], rect[1], rect[2], rect[3], true);
+
+    // Electron/Chromium windows occasionally re-apply their previous bounds right after restore; verify once
+    thread::sleep(Duration::from_millis(50));
+    let mut actual = RECT::default();
+    if GetWindowRect(hwnd, &mut actual).is_ok() {
+        let aw = actual.right - actual.left;
+        if (aw - rect[2]).abs() > 40 || (actual.left - rect[0]).abs() > 40 {
+            if IsZoomed(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                thread::sleep(Duration::from_millis(80));
+            }
+            let _ = SetWindowPos(hwnd, HWND::default(), rect[0], rect[1], rect[2], rect[3], flags);
+            let _ = MoveWindow(hwnd, rect[0], rect[1], rect[2], rect[3], true);
+        }
+    }
+}
+
 /// Side-by-side split screen: by default places Antigravity chat on the LEFT (50%)
 /// and the target application on the RIGHT (50%), respecting the Windows taskbar.
 #[cfg(windows)]
@@ -247,49 +273,38 @@ pub fn split_view(
     };
 
     let target = resolve_window(target_hwnd, target_query)?;
-    let chat_q = chat_query.unwrap_or("Antigravity");
-    let chat = list_windows().into_iter().find(|w| {
-        w.hwnd != target.hwnd
-            && (w.process.to_ascii_lowercase().contains(&chat_q.to_ascii_lowercase())
-                || w.title.to_ascii_lowercase().contains(&chat_q.to_ascii_lowercase()))
-    });
+    let chat_q = chat_query.unwrap_or("Antigravity").to_ascii_lowercase();
+    let all_wins = list_windows();
+    // Prefer foreground Antigravity window if multiple exist, otherwise largest visible Antigravity window
+    let chat = all_wins
+        .iter()
+        .filter(|w| {
+            w.hwnd != target.hwnd
+                && (w.process.to_ascii_lowercase().contains(&chat_q)
+                    || w.title.to_ascii_lowercase().contains(&chat_q))
+        })
+        .max_by_key(|w| (w.is_foreground as i32, w.width * w.height))
+        .cloned();
 
     unsafe {
         if let Some(ref c) = chat {
             let chwnd = HWND(c.hwnd as *mut core::ffi::c_void);
-            let _ = ShowWindow(chwnd, SW_RESTORE);
-            let _ = SetWindowPos(
-                chwnd,
-                HWND::default(),
-                chat_rect[0],
-                chat_rect[1],
-                chat_rect[2],
-                chat_rect[3],
-                SWP_NOZORDER,
-            );
+            snap_window_to_rect(chwnd, chat_rect);
         }
 
         let thwnd = HWND(target.hwnd as *mut core::ffi::c_void);
-        let _ = ShowWindow(thwnd, SW_RESTORE);
-        SetWindowPos(
-            thwnd,
-            HWND::default(),
-            target_rect[0],
-            target_rect[1],
-            target_rect[2],
-            target_rect[3],
-            SWP_NOZORDER,
-        )?;
+        snap_window_to_rect(thwnd, target_rect);
         force_foreground(thwnd);
     }
 
-    let updated_target = window_info_from_hwnd(
-        HWND(target.hwnd as *mut core::ffi::c_void),
-        unsafe { GetForegroundWindow() },
-    )
-    .unwrap_or(target);
+    let fg = unsafe { GetForegroundWindow() };
+    let updated_target = window_info_from_hwnd(HWND(target.hwnd as *mut core::ffi::c_void), fg)
+        .unwrap_or(target);
+    let updated_chat = chat.map(|c| {
+        window_info_from_hwnd(HWND(c.hwnd as *mut core::ffi::c_void), fg).unwrap_or(c)
+    });
 
-    Ok((updated_target, chat, target_rect, chat_rect))
+    Ok((updated_target, updated_chat, target_rect, chat_rect))
 }
 
 #[cfg(windows)]
