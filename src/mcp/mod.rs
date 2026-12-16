@@ -138,7 +138,7 @@ fn handle_request(state: &mut OrbiterState, method: &str, params: Value) -> Resu
                 "name": "orbiter",
                 "version": env!("CARGO_PKG_VERSION")
             },
-            "instructions": "Orbiter is an ultra-low-latency native Rust computer-use engine built exclusively for Antigravity. Prefer batching multi-step interactions inside a single `act` call (with observe_after=true) to minimize LLM round-trips. Use `observe` with `som: true` or `ui_map` for zero-guesswork element clicking by element_id. Press Esc twice at any time to abort."
+            "instructions": "Orbiter is an ultra-low-latency native Rust computer-use engine built exclusively for Antigravity. ALWAYS start any desktop app task by calling `windows(action=\"split_view\", query=\"<app>\")` FIRST — this puts Antigravity chat on the left (50%), the target app on the right (50%), focuses the target app, and turns on the glowing orange active border so the user can watch everything side-by-side. Prefer batching multi-step interactions inside a single `act` call (with hud=true and observe_after=true). Use `observe(som=true)` or `ui_map` for zero-guesswork element clicking by element_id. Press Esc twice at any time to abort."
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_definitions() })),
@@ -244,8 +244,8 @@ fn tool_definitions() -> Value {
                     "hwnd": { "type": "integer", "description": "Window handle from windows(action=list)." },
                     "query": { "type": "string", "description": "Case-insensitive substring matching target window title or process name." },
                     "chat_query": { "type": "string", "description": "For split_view: substring matching the chat window (default 'Antigravity')." },
-                    "target_side": { "type": "string", "enum": ["left", "right"], "description": "For split_view: which side to place the target app (default 'left')." },
-                    "target_ratio": { "type": "number", "description": "For split_view: fraction of screen width for target app, 0.35-0.80 (default 0.62)." },
+                    "target_side": { "type": "string", "enum": ["left", "right"], "description": "For split_view: which side to place the target app (default 'right', putting Antigravity chat on the left)." },
+                    "target_ratio": { "type": "number", "description": "For split_view: fraction of screen width for target app, 0.35-0.80 (default 0.50)." },
                     "rect": { "type": "array", "items": { "type": "integer" }, "description": "[x, y, width, height] for move_resize." },
                     "command": { "type": "string", "description": "Executable or command to launch (for action=launch)." },
                     "args": { "type": "array", "items": { "type": "string" }, "description": "Arguments for action=launch." }
@@ -283,7 +283,8 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "reset_kill_switch": { "type": "boolean", "description": "Clear aborted kill-switch state." }
+                    "reset_kill_switch": { "type": "boolean", "description": "Clear aborted kill-switch state." },
+                    "hide_overlay": { "type": "boolean", "description": "Hide the active orange border frame and HUD immediately." }
                 }
             }
         }
@@ -294,7 +295,7 @@ fn dispatch_tool(state: &mut OrbiterState, name: &str, args: Value) -> Result<Ve
     match name {
         "observe" => tool_observe(state, args),
         "act" => tool_act(state, args),
-        "windows" => tool_windows(args),
+        "windows" => tool_windows(state, args),
         "ui_map" => tool_ui_map(state, args),
         "clipboard" => tool_clipboard(args),
         "status" => tool_status(state, args),
@@ -413,13 +414,10 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
         executed.push(json!({ "step": idx + 1, "action": act.kind, "detail": step_desc }));
     }
 
-    if hud && !dry_run {
-        state.overlay.hide();
-    }
-
     let batch_ms = (t_batch.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
 
     if aborted {
+        state.overlay.hide();
         return Ok(vec![json!({
             "type": "text",
             "text": serde_json::to_string(&json!({
@@ -429,6 +427,11 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
                 "batch_ms": batch_ms
             }))?
         })]);
+    }
+
+    if hud && !dry_run {
+        state.overlay.hide_ring();
+        state.overlay.show_action("ORBITER  Active");
     }
 
     if !observe_after {
@@ -576,7 +579,7 @@ fn execute_single_action(
                 }
                 input::mouse_click(px, py, btn, clicks)?;
                 if hud {
-                    thread::sleep(Duration::from_millis(85));
+                    thread::sleep(Duration::from_millis(220));
                 }
             }
             Ok(format!("{} logical=({lx},{ly}) phys=({px},{py})", act.kind))
@@ -681,7 +684,7 @@ fn execute_single_action(
     }
 }
 
-fn tool_windows(args: Value) -> Result<Vec<Value>> {
+fn tool_windows(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
     let action = args
         .get("action")
         .and_then(|v| v.as_str())
@@ -696,13 +699,17 @@ fn tool_windows(args: Value) -> Result<Vec<Value>> {
             let side = args
                 .get("target_side")
                 .and_then(|v| v.as_str())
-                .unwrap_or("left");
+                .unwrap_or("right");
             let ratio = args
                 .get("target_ratio")
                 .and_then(|v| v.as_f64())
-                .unwrap_or(0.62);
+                .unwrap_or(0.50);
             let (target, chat, target_rect, chat_rect) =
                 input::split_view(hwnd, query, chat_query, side, ratio)?;
+            state.overlay.show_frame(
+                Some(target_rect),
+                format!("ORBITER  Controlling {}", target.process),
+            );
             json!({
                 "status": "ok",
                 "action": "split_view",
@@ -796,6 +803,13 @@ fn tool_status(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
         .unwrap_or(false)
     {
         state.kill_switch.reset();
+    }
+    if args
+        .get("hide_overlay")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        state.overlay.hide();
     }
 
     let (pw, ph, lw, lh) = state.capture.screen_dimensions();

@@ -13,8 +13,8 @@ use windows::Win32::{
         },
         Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
         Threading::{
-            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-            PROCESS_QUERY_LIMITED_INFORMATION,
+            AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
+            PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
         },
     },
     UI::{
@@ -31,9 +31,9 @@ use windows::Win32::{
             VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP,
         },
         WindowsAndMessaging::{
-            EnumWindows, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
-            GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-            IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
+            BringWindowToTop, EnumWindows, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
+            GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+            IsIconic, IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
             SystemParametersInfoW, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
             SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA,
             SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
@@ -148,7 +148,57 @@ pub fn work_area_rect() -> (i32, i32, i32, i32) {
     (0, 0, 1280, 720)
 }
 
-/// Smooth ease-out cubic pointer glide so the user visibly sees Orbiter move to its target (~80ms).
+/// Reliably brings `hwnd` to the foreground even when called from a background MCP process.
+/// Uses `AttachThreadInput` + `BringWindowToTop` + `SetForegroundWindow`, with a brief `Alt` tap fallback.
+#[cfg(windows)]
+pub fn force_foreground(hwnd: HWND) -> bool {
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let fg = GetForegroundWindow();
+        if fg == hwnd {
+            return true;
+        }
+        let cur_tid = GetCurrentThreadId();
+        let fg_tid = if !fg.0.is_null() {
+            GetWindowThreadProcessId(fg, None)
+        } else {
+            0
+        };
+        let target_tid = GetWindowThreadProcessId(hwnd, None);
+
+        if fg_tid != 0 && fg_tid != cur_tid {
+            let _ = AttachThreadInput(cur_tid, fg_tid, true);
+        }
+        if target_tid != 0 && target_tid != cur_tid {
+            let _ = AttachThreadInput(cur_tid, target_tid, true);
+        }
+
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+
+        if target_tid != 0 && target_tid != cur_tid {
+            let _ = AttachThreadInput(cur_tid, target_tid, false);
+        }
+        if fg_tid != 0 && fg_tid != cur_tid {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
+
+        if GetForegroundWindow() == hwnd {
+            return true;
+        }
+
+        // Lightweight Alt key tap unlocks Windows foreground lock if AttachThreadInput was blocked
+        let alt_tap = [vk_input(VK_MENU, false), vk_input(VK_MENU, true)];
+        let _ = send_inputs(&alt_tap);
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        GetForegroundWindow() == hwnd
+    }
+}
+
+/// Smooth ease-out cubic pointer glide so the user visibly sees Orbiter move to its target (~170ms).
 #[cfg(windows)]
 pub fn mouse_move_smooth<F>(to_x: i32, to_y: i32, mut on_step: F) -> Result<()>
 where
@@ -156,28 +206,27 @@ where
 {
     let (from_x, from_y) = cursor_position();
     let dist = (((to_x - from_x) as f64).hypot((to_y - from_y) as f64)) as i32;
-    if dist < 12 {
+    if dist < 10 {
         mouse_move(to_x, to_y)?;
         on_step(to_x, to_y);
         return Ok(());
     }
 
-    let steps: u32 = if dist > 300 { 10 } else { 7 };
+    let steps: u32 = if dist > 260 { 14 } else { 10 };
     for i in 1..=steps {
         let t = i as f64 / steps as f64;
-        // Ease-out cubic: fast start, smooth landing
         let eased = 1.0 - (1.0 - t).powi(3);
         let cx = from_x + ((to_x - from_x) as f64 * eased).round() as i32;
         let cy = from_y + ((to_y - from_y) as f64 * eased).round() as i32;
         mouse_move(cx, cy)?;
         on_step(cx, cy);
-        thread::sleep(Duration::from_millis(8));
+        thread::sleep(Duration::from_millis(12));
     }
     Ok(())
 }
 
-/// Side-by-side split screen: puts the target application on one side (default left 62%)
-/// and the Antigravity chat window on the opposite side (default right 38%), respecting the taskbar.
+/// Side-by-side split screen: by default places Antigravity chat on the LEFT (50%)
+/// and the target application on the RIGHT (50%), respecting the Windows taskbar.
 #[cfg(windows)]
 pub fn split_view(
     target_hwnd: Option<isize>,
@@ -191,10 +240,10 @@ pub fn split_view(
     let target_w = ((ww as f64) * ratio).round() as i32;
     let chat_w = ww - target_w;
 
-    let (target_rect, chat_rect) = if target_side.eq_ignore_ascii_case("right") {
-        ([wx + chat_w, wy, target_w, wh], [wx, wy, chat_w, wh])
-    } else {
+    let (target_rect, chat_rect) = if target_side.eq_ignore_ascii_case("left") {
         ([wx, wy, target_w, wh], [wx + target_w, wy, chat_w, wh])
+    } else {
+        ([wx + chat_w, wy, target_w, wh], [wx, wy, chat_w, wh])
     };
 
     let target = resolve_window(target_hwnd, target_query)?;
@@ -231,10 +280,16 @@ pub fn split_view(
             target_rect[3],
             SWP_NOZORDER,
         )?;
-        let _ = SetForegroundWindow(thwnd);
+        force_foreground(thwnd);
     }
 
-    Ok((target, chat, target_rect, chat_rect))
+    let updated_target = window_info_from_hwnd(
+        HWND(target.hwnd as *mut core::ffi::c_void),
+        unsafe { GetForegroundWindow() },
+    )
+    .unwrap_or(target);
+
+    Ok((updated_target, chat, target_rect, chat_rect))
 }
 
 #[cfg(windows)]
@@ -769,10 +824,7 @@ pub fn manage_window(
     unsafe {
         match action {
             "focus" => {
-                if IsIconic(hwnd).as_bool() {
-                    let _ = ShowWindow(hwnd, SW_RESTORE);
-                }
-                let _ = SetForegroundWindow(hwnd);
+                force_foreground(hwnd);
             }
             "minimize" => {
                 let _ = ShowWindow(hwnd, SW_MINIMIZE);
@@ -793,7 +845,8 @@ pub fn manage_window(
             other => return Err(anyhow!("unknown window action: {other}")),
         }
     }
-    Ok(target)
+    let updated = window_info_from_hwnd(hwnd, unsafe { GetForegroundWindow() }).unwrap_or(target);
+    Ok(updated)
 }
 
 #[cfg(windows)]
