@@ -6,19 +6,20 @@ use std::time::{Duration, Instant};
 use windows::{
     core::{w, PCWSTR},
     Win32::{
-        Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{
-            BeginPaint, CombineRgn, CreateEllipticRgn, CreateFontW, CreatePen, CreateSolidBrush,
-            DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, InvalidateRect, RoundRect,
-            SelectObject, SetBkMode, SetTextColor, SetWindowRgn, UpdateWindow, CLIP_DEFAULT_PRECIS,
-            DEFAULT_CHARSET, DEFAULT_QUALITY, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_SWISS,
-            FW_SEMIBOLD, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RGN_DIFF, RGN_OR, TRANSPARENT,
+            BeginPaint, CombineRgn, CreateEllipticRgn, CreateFontW, CreatePen, CreatePolygonRgn,
+            CreateRoundRectRgn, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse, EndPaint,
+            FillRect, InvalidateRect, Polygon, RoundRect, SelectObject, SetBkMode, SetTextColor,
+            SetWindowRgn, UpdateWindow, ALTERNATE, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+            DEFAULT_QUALITY, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_BOLD, FW_SEMIBOLD,
+            OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RGN_DIFF, RGN_OR, TRANSPARENT,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DispatchMessageW, PeekMessageW, RegisterClassW,
-            SetLayeredWindowAttributes, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
-            CS_VREDRAW, HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, SWP_NOACTIVATE,
+            CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, PeekMessageW,
+            RegisterClassW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, TranslateMessage,
+            CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, SWP_NOACTIVATE,
             SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WNDCLASSW, WS_EX_LAYERED,
             WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         },
@@ -27,25 +28,27 @@ use windows::{
 
 #[derive(Debug, Clone)]
 enum OverlayCmd {
-    /// Show/update the glowing orange border around `rect` (or full work area if None) + HUD text.
     ShowFrame {
         rect: Option<[i32; 4]>,
         hud_text: String,
     },
-    /// Update only the live HUD action text (keeps border visible).
     ShowAction(String),
-    /// Move the glowing pointer tracking ring to physical `(x, y)` (pulse=true for click ripple).
-    MoveRing { x: i32, y: i32, pulse: bool },
-    /// Temporarily hide ring/HUD (e.g. during screenshot capture) or full hide on idle/abort.
+    MoveCursor {
+        x: i32,
+        y: i32,
+    },
+    ClickRipple {
+        x: i32,
+        y: i32,
+    },
     HideAll,
-    /// Hide only the pointer ring while keeping the orange border + HUD alive.
-    HideRing,
 }
 
-/// Click-through, non-activating visual overlay inspired by Claude Computer Use:
-/// - Glowing Rust-orange (`#F97316`) border frame around the controlled screen/window
-/// - Top HUD pill showing live action + `Esc x2 stop`
-/// - Bright 56px Rust-orange pointer ring + amber click ripple following smooth cursor glides
+/// Click-through, non-activating visual overlay inspired by Claude Computer Use & Antigravity Browser:
+/// - Glowing Rust-orange (`#F97316`) 5px border frame around the controlled window/screen
+/// - Top obsidian HUD pill showing live step + `Esc x2 stop`
+/// - Custom geometric Rust-orange agent cursor arrow + `"ORBITER"` pill badge at the exact pointer tip
+/// - Animated expanding amber/orange click ripple on every click
 #[derive(Clone)]
 pub struct VisualOverlay {
     tx: Option<Sender<OverlayCmd>>,
@@ -87,18 +90,16 @@ impl VisualOverlay {
 
     pub fn move_ring(&self, phys_x: i32, phys_y: i32, pulse: bool) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send(OverlayCmd::MoveRing {
+            let _ = tx.send(OverlayCmd::MoveCursor {
                 x: phys_x,
                 y: phys_y,
-                pulse,
             });
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn hide_ring(&self) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(OverlayCmd::HideRing);
+            if pulse {
+                let _ = tx.send(OverlayCmd::ClickRipple {
+                    x: phys_x,
+                    y: phys_y,
+                });
+            }
         }
     }
 
@@ -114,7 +115,11 @@ const HUD_WIDTH: i32 = 540;
 #[cfg(windows)]
 const HUD_HEIGHT: i32 = 42;
 #[cfg(windows)]
-const RING_SIZE: i32 = 58;
+const CURSOR_W: i32 = 104;
+#[cfg(windows)]
+const CURSOR_H: i32 = 44;
+#[cfg(windows)]
+const RIPPLE_MAX: i32 = 64;
 #[cfg(windows)]
 const BORDER_THICKNESS: i32 = 5;
 #[cfg(windows)]
@@ -122,17 +127,23 @@ const IDLE_AUTO_HIDE_SECS: u64 = 12;
 
 #[cfg(windows)]
 static HUD_TEXT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
 #[cfg(windows)]
-static RING_PULSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct RippleAnim {
+    x: i32,
+    y: i32,
+    started: Instant,
+}
 
 #[cfg(windows)]
 fn run_overlay_loop(rx: mpsc::Receiver<OverlayCmd>) {
     unsafe {
         let hinst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
 
-        let hud_class = w!("OrbiterHudClassV3");
-        let ring_class = w!("OrbiterRingClassV3");
-        let border_class = w!("OrbiterBorderClassV3");
+        let hud_class = w!("OrbiterHudClassV5");
+        let cursor_class = w!("OrbiterCursorClassV5");
+        let ripple_class = w!("OrbiterRippleClassV5");
+        let border_class = w!("OrbiterBorderClassV5");
 
         let _ = RegisterClassW(&WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
@@ -143,9 +154,16 @@ fn run_overlay_loop(rx: mpsc::Receiver<OverlayCmd>) {
         });
         let _ = RegisterClassW(&WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(ring_wnd_proc),
+            lpfnWndProc: Some(cursor_wnd_proc),
             hInstance: hinst,
-            lpszClassName: ring_class,
+            lpszClassName: cursor_class,
+            ..Default::default()
+        });
+        let _ = RegisterClassW(&WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(ripple_wnd_proc),
+            hInstance: hinst,
+            lpszClassName: ripple_class,
             ..Default::default()
         });
         let _ = RegisterClassW(&WNDCLASSW {
@@ -175,15 +193,15 @@ fn run_overlay_loop(rx: mpsc::Receiver<OverlayCmd>) {
         )
         .unwrap_or_default();
 
-        let ring_hwnd = CreateWindowExW(
+        let cursor_hwnd = CreateWindowExW(
             ex_style,
-            ring_class,
-            w!("Orbiter Ring"),
+            cursor_class,
+            w!("Orbiter Cursor"),
             WS_POPUP,
             0,
             0,
-            RING_SIZE,
-            RING_SIZE,
+            CURSOR_W,
+            CURSOR_H,
             HWND::default(),
             None,
             hinst,
@@ -191,7 +209,22 @@ fn run_overlay_loop(rx: mpsc::Receiver<OverlayCmd>) {
         )
         .unwrap_or_default();
 
-        // 4 ultra-thin click-through border strips (top, bottom, left, right)
+        let ripple_hwnd = CreateWindowExW(
+            ex_style,
+            ripple_class,
+            w!("Orbiter Ripple"),
+            WS_POPUP,
+            0,
+            0,
+            RIPPLE_MAX,
+            RIPPLE_MAX,
+            HWND::default(),
+            None,
+            hinst,
+            None,
+        )
+        .unwrap_or_default();
+
         let mut borders = [HWND::default(); 4];
         for b in &mut borders {
             *b = CreateWindowExW(
@@ -217,15 +250,18 @@ fn run_overlay_loop(rx: mpsc::Receiver<OverlayCmd>) {
         if !hud_hwnd.0.is_null() {
             let _ = SetLayeredWindowAttributes(hud_hwnd, COLORREF(0), 238, LWA_ALPHA);
         }
-        if !ring_hwnd.0.is_null() {
-            // Use solid LWA_ALPHA + real elliptic ring region (same reliable DWM path as borders!)
-            let _ = SetLayeredWindowAttributes(ring_hwnd, COLORREF(0), 235, LWA_ALPHA);
-            apply_ring_region(ring_hwnd, false);
+        if !cursor_hwnd.0.is_null() {
+            let _ = SetLayeredWindowAttributes(cursor_hwnd, COLORREF(0), 245, LWA_ALPHA);
+            apply_cursor_badge_region(cursor_hwnd);
+        }
+        if !ripple_hwnd.0.is_null() {
+            let _ = SetLayeredWindowAttributes(ripple_hwnd, COLORREF(0), 230, LWA_ALPHA);
         }
 
         let mut active_rect: Option<[i32; 4]> = None;
         let mut visible = false;
         let mut last_activity = Instant::now();
+        let mut active_ripple: Option<RippleAnim> = None;
         let mut msg = MSG::default();
 
         loop {
@@ -258,43 +294,75 @@ fn run_overlay_loop(rx: mpsc::Receiver<OverlayCmd>) {
                         visible = true;
                         last_activity = Instant::now();
                     }
-                    OverlayCmd::MoveRing { x, y, pulse } => {
-                        let prev = RING_PULSE.swap(pulse, std::sync::atomic::Ordering::Relaxed);
-                        if !ring_hwnd.0.is_null() {
-                            if prev != pulse {
-                                apply_ring_region(ring_hwnd, pulse);
-                            }
-                            let rx0 = x - RING_SIZE / 2;
-                            let ry0 = y - RING_SIZE / 2;
+                    OverlayCmd::MoveCursor { x, y } => {
+                        if !cursor_hwnd.0.is_null() {
+                            // Top-left tip of the arrow at (0,0) lands directly on (x,y)
                             let _ = SetWindowPos(
-                                ring_hwnd,
+                                cursor_hwnd,
                                 HWND_TOPMOST,
-                                rx0,
-                                ry0,
-                                RING_SIZE,
-                                RING_SIZE,
+                                x,
+                                y,
+                                CURSOR_W,
+                                CURSOR_H,
                                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
                             );
-                            let _ = ShowWindow(ring_hwnd, SW_SHOWNOACTIVATE);
-                            let _ = InvalidateRect(ring_hwnd, None, true);
-                            let _ = UpdateWindow(ring_hwnd);
+                            let _ = ShowWindow(cursor_hwnd, SW_SHOWNOACTIVATE);
+                            let _ = InvalidateRect(cursor_hwnd, None, true);
+                            let _ = UpdateWindow(cursor_hwnd);
                         }
+                        visible = true;
                         last_activity = Instant::now();
                     }
-                    OverlayCmd::HideRing => {
-                        if !ring_hwnd.0.is_null() {
-                            let _ = ShowWindow(ring_hwnd, SW_HIDE);
-                        }
+                    OverlayCmd::ClickRipple { x, y } => {
+                        active_ripple = Some(RippleAnim {
+                            x,
+                            y,
+                            started: Instant::now(),
+                        });
+                        last_activity = Instant::now();
                     }
                     OverlayCmd::HideAll => {
-                        hide_windows(hud_hwnd, ring_hwnd, &borders);
+                        active_ripple = None;
+                        hide_windows(hud_hwnd, cursor_hwnd, ripple_hwnd, &borders);
                         visible = false;
                     }
                 }
             }
 
+            // Animate expanding click ripple (240ms smooth expansion + fade)
+            if let Some(ref rip) = active_ripple {
+                let elapsed_ms = rip.started.elapsed().as_millis() as f64;
+                let duration_ms = 240.0;
+                if elapsed_ms >= duration_ms {
+                    if !ripple_hwnd.0.is_null() {
+                        let _ = ShowWindow(ripple_hwnd, SW_HIDE);
+                    }
+                    active_ripple = None;
+                } else if !ripple_hwnd.0.is_null() {
+                    let t = (elapsed_ms / duration_ms).clamp(0.0, 1.0);
+                    let eased = 1.0 - (1.0 - t).powi(2);
+                    let radius = (10.0 + eased * ((RIPPLE_MAX as f64 / 2.0) - 10.0)).round() as i32;
+                    let alpha = ((1.0 - t * 0.85) * 235.0).round() as u8;
+                    apply_ripple_region(ripple_hwnd, radius);
+                    let _ = SetLayeredWindowAttributes(ripple_hwnd, COLORREF(0), alpha, LWA_ALPHA);
+                    let _ = SetWindowPos(
+                        ripple_hwnd,
+                        HWND_TOPMOST,
+                        rip.x - RIPPLE_MAX / 2,
+                        rip.y - RIPPLE_MAX / 2,
+                        RIPPLE_MAX,
+                        RIPPLE_MAX,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                    let _ = ShowWindow(ripple_hwnd, SW_SHOWNOACTIVATE);
+                    let _ = InvalidateRect(ripple_hwnd, None, true);
+                    let _ = UpdateWindow(ripple_hwnd);
+                }
+            }
+
             if visible && last_activity.elapsed() > Duration::from_secs(IDLE_AUTO_HIDE_SECS) {
-                hide_windows(hud_hwnd, ring_hwnd, &borders);
+                active_ripple = None;
+                hide_windows(hud_hwnd, cursor_hwnd, ripple_hwnd, &borders);
                 visible = false;
             }
 
@@ -303,9 +371,43 @@ fn run_overlay_loop(rx: mpsc::Receiver<OverlayCmd>) {
                 DispatchMessageW(&msg);
             }
 
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(12));
         }
     }
+}
+
+/// Builds the exact combined region for the custom Claude/Antigravity-style cursor arrow + `"ORBITER"` pill.
+#[cfg(windows)]
+unsafe fn apply_cursor_badge_region(hwnd: HWND) {
+    let arrow_pts = [
+        POINT { x: 0, y: 0 },
+        POINT { x: 0, y: 23 },
+        POINT { x: 6, y: 18 },
+        POINT { x: 11, y: 27 },
+        POINT { x: 15, y: 25 },
+        POINT { x: 10, y: 16 },
+        POINT { x: 18, y: 15 },
+    ];
+    let rgn_arrow = CreatePolygonRgn(&arrow_pts, ALTERNATE);
+    let rgn_pill = CreateRoundRectRgn(18, 16, CURSOR_W, 42, 12, 12);
+    let rgn_combined = CreateEllipticRgn(0, 0, 1, 1);
+    let _ = CombineRgn(rgn_combined, rgn_arrow, rgn_pill, RGN_OR);
+    let _ = DeleteObject(rgn_arrow);
+    let _ = DeleteObject(rgn_pill);
+    let _ = SetWindowRgn(hwnd, rgn_combined, true);
+}
+
+#[cfg(windows)]
+unsafe fn apply_ripple_region(hwnd: HWND, outer_r: i32) {
+    let c = RIPPLE_MAX / 2;
+    let inner_r = (outer_r - 5).max(1);
+    let rgn_out = CreateEllipticRgn(c - outer_r, c - outer_r, c + outer_r, c + outer_r);
+    let rgn_in = CreateEllipticRgn(c - inner_r, c - inner_r, c + inner_r, c + inner_r);
+    let rgn_ring = CreateEllipticRgn(0, 0, 1, 1);
+    let _ = CombineRgn(rgn_ring, rgn_out, rgn_in, RGN_DIFF);
+    let _ = DeleteObject(rgn_out);
+    let _ = DeleteObject(rgn_in);
+    let _ = SetWindowRgn(hwnd, rgn_ring, true);
 }
 
 #[cfg(windows)]
@@ -313,10 +415,10 @@ unsafe fn position_borders(borders: &[HWND; 4], area: [i32; 4]) {
     let [x, y, w, h] = area;
     let t = BORDER_THICKNESS;
     let rects = [
-        [x, y, w, t],                 // Top
-        [x, y + h - t, w, t],         // Bottom
-        [x, y, t, h],                 // Left
-        [x + w - t, y, t, h],         // Right
+        [x, y, w, t],
+        [x, y + h - t, w, t],
+        [x, y, t, h],
+        [x + w - t, y, t, h],
     ];
     for (hwnd, r) in borders.iter().zip(rects.iter()) {
         if !hwnd.0.is_null() {
@@ -358,12 +460,11 @@ unsafe fn position_hud(hud_hwnd: HWND, area: [i32; 4]) {
 }
 
 #[cfg(windows)]
-unsafe fn hide_windows(hud_hwnd: HWND, ring_hwnd: HWND, borders: &[HWND; 4]) {
-    if !hud_hwnd.0.is_null() {
-        let _ = ShowWindow(hud_hwnd, SW_HIDE);
-    }
-    if !ring_hwnd.0.is_null() {
-        let _ = ShowWindow(ring_hwnd, SW_HIDE);
+unsafe fn hide_windows(hud_hwnd: HWND, cursor_hwnd: HWND, ripple_hwnd: HWND, borders: &[HWND; 4]) {
+    for h in [hud_hwnd, cursor_hwnd, ripple_hwnd] {
+        if !h.0.is_null() {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
     }
     for b in borders {
         if !b.0.is_null() {
@@ -383,10 +484,113 @@ unsafe extern "system" fn border_wnd_proc(
     if msg == WM_PAINT {
         let mut ps = PAINTSTRUCT::default();
         let hdc = BeginPaint(hwnd, &mut ps);
-        // Bright Claude/Rust orange (#F97316 -> BGR 0x001673F9)
         let brush = CreateSolidBrush(COLORREF(0x001673F9));
         FillRect(hdc, &ps.rcPaint, brush);
         let _ = DeleteObject(brush);
+        let _ = EndPaint(hwnd, &ps);
+        return LRESULT(0);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn ripple_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    const WM_PAINT: u32 = 0x000F;
+    if msg == WM_PAINT {
+        let mut ps = PAINTSTRUCT::default();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        // Bright amber-gold expanding click ripple
+        let brush = CreateSolidBrush(COLORREF(0x0030C8FF));
+        FillRect(hdc, &ps.rcPaint, brush);
+        let _ = DeleteObject(brush);
+        let _ = EndPaint(hwnd, &ps);
+        return LRESULT(0);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn cursor_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    const WM_PAINT: u32 = 0x000F;
+    if msg == WM_PAINT {
+        let mut ps = PAINTSTRUCT::default();
+        let hdc = BeginPaint(hwnd, &mut ps);
+
+        // 1. Draw the crisp Rust-orange pointer arrow with white outline
+        let arrow_pts = [
+            POINT { x: 1, y: 1 },
+            POINT { x: 1, y: 21 },
+            POINT { x: 6, y: 16 },
+            POINT { x: 11, y: 25 },
+            POINT { x: 14, y: 23 },
+            POINT { x: 9, y: 15 },
+            POINT { x: 16, y: 14 },
+        ];
+        let orange_brush = CreateSolidBrush(COLORREF(0x001673F9));
+        let white_pen = CreatePen(PS_SOLID, 2, COLORREF(0x00FFFFFF));
+        let old_brush = SelectObject(hdc, orange_brush);
+        let old_pen = SelectObject(hdc, white_pen);
+        let _ = Polygon(hdc, &arrow_pts);
+
+        // 2. Draw the sleek dark obsidian "ORBITER" badge pill with orange border
+        let pill_brush = CreateSolidBrush(COLORREF(0x001D130E));
+        let orange_pen = CreatePen(PS_SOLID, 2, COLORREF(0x001673F9));
+        SelectObject(hdc, pill_brush);
+        SelectObject(hdc, orange_pen);
+        let _ = RoundRect(hdc, 19, 17, CURSOR_W - 1, 41, 12, 12);
+
+        // 3. Draw crisp "ORBITER" label
+        let font = CreateFontW(
+            14,
+            0,
+            0,
+            0,
+            FW_BOLD.0 as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET.0 as u32,
+            OUT_DEFAULT_PRECIS.0 as u32,
+            CLIP_DEFAULT_PRECIS.0 as u32,
+            DEFAULT_QUALITY.0 as u32,
+            FF_SWISS.0 as u32,
+            PCWSTR(w!("Segoe UI").as_ptr()),
+        );
+        let old_font = SelectObject(hdc, font);
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, COLORREF(0x00FAF8F5));
+        let mut label: Vec<u16> = "ORBITER".encode_utf16().collect();
+        let mut text_rect = RECT {
+            left: 20,
+            top: 17,
+            right: CURSOR_W - 1,
+            bottom: 41,
+        };
+        DrawTextW(
+            hdc,
+            &mut label,
+            &mut text_rect,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+
+        SelectObject(hdc, old_font);
+        SelectObject(hdc, old_brush);
+        SelectObject(hdc, old_pen);
+        let _ = DeleteObject(font);
+        let _ = DeleteObject(orange_pen);
+        let _ = DeleteObject(pill_brush);
+        let _ = DeleteObject(white_pen);
+        let _ = DeleteObject(orange_brush);
         let _ = EndPaint(hwnd, &ps);
         return LRESULT(0);
     }
@@ -405,7 +609,7 @@ unsafe extern "system" fn hud_wnd_proc(
         let mut ps = PAINTSTRUCT::default();
         let hdc = BeginPaint(hwnd, &mut ps);
         let mut rect = RECT::default();
-        let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rect);
+        let _ = GetClientRect(hwnd, &mut rect);
         let w = (rect.right - rect.left).max(100);
         let h = (rect.bottom - rect.top).max(30);
 
@@ -466,50 +670,6 @@ unsafe extern "system" fn hud_wnd_proc(
         let _ = DeleteObject(dot_brush);
         let _ = DeleteObject(border_pen);
         let _ = DeleteObject(bg_brush);
-        let _ = EndPaint(hwnd, &ps);
-        return LRESULT(0);
-    }
-    DefWindowProcW(hwnd, msg, wparam, lparam)
-}
-
-#[cfg(windows)]
-unsafe fn apply_ring_region(hwnd: HWND, pulse: bool) {
-    let s = RING_SIZE;
-    let c = s / 2;
-    let (outer_in, inner_in, dot_r) = if pulse { (2, 11, 6) } else { (6, 13, 5) };
-    let rgn_outer = CreateEllipticRgn(outer_in, outer_in, s - outer_in, s - outer_in);
-    let rgn_inner = CreateEllipticRgn(inner_in, inner_in, s - inner_in, s - inner_in);
-    let rgn_ring = CreateEllipticRgn(0, 0, 1, 1);
-    let _ = CombineRgn(rgn_ring, rgn_outer, rgn_inner, RGN_DIFF);
-    let rgn_dot = CreateEllipticRgn(c - dot_r, c - dot_r, c + dot_r, c + dot_r);
-    let _ = CombineRgn(rgn_ring, rgn_ring, rgn_dot, RGN_OR);
-    let _ = DeleteObject(rgn_outer);
-    let _ = DeleteObject(rgn_inner);
-    let _ = DeleteObject(rgn_dot);
-    // Windows takes ownership of rgn_ring upon SetWindowRgn
-    let _ = SetWindowRgn(hwnd, rgn_ring, true);
-}
-
-#[cfg(windows)]
-unsafe extern "system" fn ring_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    const WM_PAINT: u32 = 0x000F;
-    if msg == WM_PAINT {
-        let mut ps = PAINTSTRUCT::default();
-        let hdc = BeginPaint(hwnd, &mut ps);
-        let pulse = RING_PULSE.load(std::sync::atomic::Ordering::Relaxed);
-        let color = if pulse {
-            COLORREF(0x0030C8FF) // Bright amber-gold click pulse (BGR)
-        } else {
-            COLORREF(0x001673F9) // Bright Rust-orange ring (BGR)
-        };
-        let brush = CreateSolidBrush(color);
-        FillRect(hdc, &ps.rcPaint, brush);
-        let _ = DeleteObject(brush);
         let _ = EndPaint(hwnd, &ps);
         return LRESULT(0);
     }

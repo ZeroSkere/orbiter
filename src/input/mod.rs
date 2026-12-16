@@ -198,7 +198,8 @@ pub fn force_foreground(hwnd: HWND) -> bool {
     }
 }
 
-/// Smooth ease-out cubic pointer glide so the user visibly sees Orbiter move to its target (~170ms).
+/// Smooth 60 FPS ease-in-out cubic pointer glide (~240-310ms) so the user visibly watches
+/// the custom ORBITER cursor glide naturally across the desktop.
 #[cfg(windows)]
 pub fn mouse_move_smooth<F>(to_x: i32, to_y: i32, mut on_step: F) -> Result<()>
 where
@@ -212,15 +213,26 @@ where
         return Ok(());
     }
 
-    let steps: u32 = if dist > 260 { 14 } else { 10 };
+    let steps: u32 = if dist > 350 {
+        22
+    } else if dist > 140 {
+        18
+    } else {
+        14
+    };
     for i in 1..=steps {
         let t = i as f64 / steps as f64;
-        let eased = 1.0 - (1.0 - t).powi(3);
+        // Ease-in-out cubic: graceful acceleration and smooth landing
+        let eased = if t < 0.5 {
+            4.0 * t * t * t
+        } else {
+            1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+        };
         let cx = from_x + ((to_x - from_x) as f64 * eased).round() as i32;
         let cy = from_y + ((to_y - from_y) as f64 * eased).round() as i32;
         mouse_move(cx, cy)?;
         on_step(cx, cy);
-        thread::sleep(Duration::from_millis(12));
+        thread::sleep(Duration::from_millis(14));
     }
     Ok(())
 }

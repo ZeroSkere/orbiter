@@ -245,7 +245,8 @@ fn tool_definitions() -> Value {
                     },
                     "observe_after": { "type": "boolean", "description": "Capture and return a post-action screenshot in the same response (default true)." },
                     "som_after": { "type": "boolean", "description": "Include Set-of-Marks overlay on the post-action screenshot (default false)." },
-                    "hud": { "type": "boolean", "description": "Show live click-through action HUD pill, smooth pointer glide, and click halo ring (default true)." },
+                    "hud": { "type": "boolean", "description": "Show live click-through action HUD pill, custom ORBITER cursor badge, and click ripple animations (default true)." },
+                    "fast": { "type": "boolean", "description": "Skip smooth cursor animations & inter-step pacing for raw max speed (default false: smooth watchable animations)." },
                     "dry_run": { "type": "boolean", "description": "Simulate without injecting real input (default false)." }
                 },
                 "required": ["actions"]
@@ -445,10 +446,13 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let hud = args.get("hud").and_then(|v| v.as_bool()).unwrap_or(true);
+    let fast = args.get("fast").and_then(|v| v.as_bool()).unwrap_or(false);
     let dry_run = args
         .get("dry_run")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+
+    let animate = hud && !fast;
 
     state.kill_switch.reset();
     let t_batch = Instant::now();
@@ -466,7 +470,7 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
             state.overlay.show_action(label);
         }
 
-        let step_desc = execute_single_action(state, act, dry_run, hud)?;
+        let step_desc = execute_single_action(state, act, dry_run, animate)?;
         executed.push(json!({ "step": idx + 1, "action": act.kind, "detail": step_desc }));
     }
 
@@ -640,7 +644,7 @@ fn execute_single_action(
                 }
                 input::mouse_click(px, py, btn, clicks)?;
                 if hud {
-                    thread::sleep(Duration::from_millis(220));
+                    thread::sleep(Duration::from_millis(260));
                 }
             }
             Ok(format!("{} logical=({lx},{ly}) phys=({px},{py})", act.kind))
@@ -686,6 +690,9 @@ fn execute_single_action(
                 } else {
                     input::type_text(text)?;
                 }
+                if hud {
+                    thread::sleep(Duration::from_millis(140));
+                }
             }
             Ok(format!("type {} chars (clipboard={use_clip})", text.len()))
         }
@@ -693,6 +700,9 @@ fn execute_single_action(
             let k = act.key.as_deref().ok_or_else(|| anyhow!("key requires key"))?;
             if !dry_run {
                 input::press_hotkey(&[k.to_string()])?;
+                if hud {
+                    thread::sleep(Duration::from_millis(120));
+                }
             }
             Ok(format!("key {k}"))
         }
@@ -700,6 +710,9 @@ fn execute_single_action(
             let keys = act.keys.as_ref().ok_or_else(|| anyhow!("hotkey requires keys"))?;
             if !dry_run {
                 input::press_hotkey(keys)?;
+                if hud {
+                    thread::sleep(Duration::from_millis(120));
+                }
             }
             Ok(format!("hotkey {}", keys.join("+")))
         }
