@@ -76,7 +76,33 @@ Measured on the same Windows 11 x64 machine (`1440×900` primary display → `12
 - `clipboard` — Native Win32 UTF-16 clipboard `get` / `set`.
 - `status` — Display scaling, capture backend, UIA readiness, and kill-switch state.
 
-## Install as an Antigravity Plugin
+## Quick Install (10 Seconds — No Rust or Admin Required)
+
+Pick whichever method you prefer:
+
+### Option 1 — One-line PowerShell (Windows)
+```powershell
+irm https://raw.githubusercontent.com/ZeroSkere/orbiter/main/install.ps1 | iex
+```
+
+### Option 2 — One-line `npx` (Node.js 18+)
+```bash
+npx -y github:ZeroSkere/orbiter
+```
+
+### Option 3 — Copy & Paste into Antigravity
+Just paste this prompt directly into any Antigravity chat:
+
+> ```text
+> Install Orbiter (https://github.com/ZeroSkere/orbiter) as my Windows computer-use MCP plugin by running:
+> irm https://raw.githubusercontent.com/ZeroSkere/orbiter/main/install.ps1 | iex
+> Then verify it with orbiter doctor and let me know when it's ready.
+> ```
+
+After installing, open a new Antigravity chat (or reload **Additional Options (...) > MCP Servers**) and `orbiter` will be active automatically.
+
+<details>
+<summary>Manual / Build from Source</summary>
 
 1. Build `orbiter.exe` (or download from [Releases](https://github.com/ZeroSkere/orbiter/releases)):
    ```powershell
@@ -93,6 +119,8 @@ Measured on the same Windows 11 x64 machine (`1440×900` primary display → `12
      }
    }
    ```
+
+</details>
 
 ## CLI Usage
 

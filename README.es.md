@@ -76,7 +76,33 @@ Medido en el mismo equipo Windows 11 x64 (`1440×900` → `1280×800` JPEG) ejec
 - `clipboard` — Lectura y escritura nativa Win32 UTF-16 (`get` / `set`).
 - `status` — Resolución/escala de pantalla, backend de captura, estado de UIA y del freno de emergencia.
 
-## Instalación como Plugin de Antigravity
+## Instalación Rápida (10 segundos — Sin Rust ni permisos de administrador)
+
+Elige la opción que prefieras:
+
+### Opción 1 — Una línea en PowerShell (Windows)
+```powershell
+irm https://raw.githubusercontent.com/ZeroSkere/orbiter/main/install.ps1 | iex
+```
+
+### Opción 2 — Una línea con `npx` (Node.js 18+)
+```bash
+npx -y github:ZeroSkere/orbiter
+```
+
+### Opción 3 — Copiar y pegar en Antigravity
+Solo pega este prompt directamente en cualquier chat de Antigravity:
+
+> ```text
+> Instala Orbiter (https://github.com/ZeroSkere/orbiter) como mi plugin MCP de computer-use en Windows ejecutando:
+> irm https://raw.githubusercontent.com/ZeroSkere/orbiter/main/install.ps1 | iex
+> Luego verifícalo con orbiter doctor y avísame cuando quede listo.
+> ```
+
+Al terminar, abre un chat nuevo en Antigravity (o recarga en **Additional Options (...) > MCP Servers**) y `orbiter` quedará activo automáticamente.
+
+<details>
+<summary>Instalación Manual / Compilar desde el código fuente</summary>
 
 1. Compila `orbiter.exe` (o descárgalo desde [Releases](https://github.com/ZeroSkere/orbiter/releases)):
    ```powershell
@@ -93,6 +119,8 @@ Medido en el mismo equipo Windows 11 x64 (`1440×900` → `1280×800` JPEG) ejec
      }
    }
    ```
+
+</details>
 
 ## Uso desde la CLI
 

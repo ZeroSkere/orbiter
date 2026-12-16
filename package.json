@@ -1,0 +1,16 @@
+{
+  "name": "orbiter-antigravity",
+  "version": "0.2.0",
+  "description": "One-command installer for Orbiter — ultra-lightweight Rust computer-use MCP plugin for Antigravity",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZeroSkere/orbiter.git"
+  },
+  "bin": {
+    "orbiter-antigravity": "./bin/install.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
