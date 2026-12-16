@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
 
@@ -52,7 +52,19 @@ async function main() {
   const rawBase = `https://raw.githubusercontent.com/${REPO}/main/antigravity-plugin`;
 
   console.log("  [1/6] Downloading latest orbiter-windows-x64.exe...");
-  writeFileSync(exePath, await download(releaseUrl));
+  const exeBuf = await download(releaseUrl);
+  const oldExe = `${exePath}.old`;
+  if (existsSync(oldExe)) {
+    try { rmSync(oldExe, { force: true }); } catch {}
+  }
+  if (existsSync(exePath)) {
+    try {
+      rmSync(exePath, { force: true });
+    } catch {
+      renameSync(exePath, oldExe);
+    }
+  }
+  writeFileSync(exePath, exeBuf);
 
   console.log("  [2/6] Downloading Antigravity plugin manifest & skill...");
   writeFileSync(join(pluginDir, "plugin.json"), await download(`${rawBase}/plugin.json`));
