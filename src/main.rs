@@ -1,4 +1,5 @@
 mod capture;
+mod elevate;
 mod input;
 mod mcp;
 mod overlay;
@@ -96,6 +97,19 @@ fn main() -> Result<()> {
             run_snap(max_width, out, som, quality)
         }
         "ui-map" => run_ui_map(max_width),
+        "helper" => {
+            let mut pipe: Option<String> = None;
+            let mut j = 0;
+            while j < rest.len() {
+                if rest[j] == "--pipe" {
+                    j += 1;
+                    pipe = rest.get(j).cloned();
+                }
+                j += 1;
+            }
+            let pipe_name = pipe.ok_or_else(|| anyhow!("helper requires --pipe <name>"))?;
+            elevate::run_helper_server(&pipe_name)
+        }
         other => Err(anyhow!("unknown command '{other}'. Run `orbiter --help`.")),
     }
 }

@@ -39,6 +39,7 @@ use windows::Win32::{
             SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA,
             SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MAXIMIZE,
             SW_MINIMIZE, SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CLOSE,
+            WindowFromPoint,
         },
     },
 };
@@ -57,9 +58,10 @@ pub struct WindowInfo {
     pub height: i32,
     pub is_foreground: bool,
     pub is_minimized: bool,
+    pub is_elevated: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct WindowSnapshot {
     pub hwnd: isize,
     pub was_maximized: bool,
@@ -850,8 +852,29 @@ fn window_info_from_hwnd(hwnd: HWND, fg: HWND) -> Option<WindowInfo> {
             height: rect.bottom - rect.top,
             is_foreground: hwnd == fg,
             is_minimized: IsIconic(hwnd).as_bool(),
+            is_elevated: crate::elevate::is_pid_elevated(pid),
         })
     }
+}
+
+/// Returns `true` if the window directly under physical screen point `(phys_x, phys_y)`
+/// belongs to an Administrator-elevated process (requiring UAC helper to receive input).
+#[cfg(windows)]
+pub fn window_at_point_is_elevated(phys_x: i32, phys_y: i32) -> bool {
+    unsafe {
+        let hwnd = WindowFromPoint(POINT { x: phys_x, y: phys_y });
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        crate::elevate::is_pid_elevated(pid)
+    }
+}
+
+#[cfg(windows)]
+pub fn resolve_window_public(hwnd_val: Option<isize>, query: Option<&str>) -> Result<WindowInfo> {
+    resolve_window(hwnd_val, query)
 }
 
 #[cfg(windows)]

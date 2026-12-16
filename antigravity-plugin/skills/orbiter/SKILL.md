@@ -52,7 +52,8 @@ Orbiter is a native Rust MCP server (`orbiter.exe`) engineered to minimize LLM r
 6. **Use `via_clipboard: true` for long text.**
    - `act` automatically pastes via the native Win32 clipboard for strings >80 chars, or whenever `via_clipboard: true` is set.
 
-## Safety
+## Safety & Elevated (Admin) Apps
 - Pressing **`Esc` twice within 600 ms** immediately aborts any running `act` batch and releases all held keys/mouse buttons.
 - Password fields (`IsPassword`) are never read by `ui_map`.
+- **Automatic UAC Elevation (`v0.6.0+`):** `windows(action="list")` reports `is_elevated: true` on Administrator apps (e.g., iVMS-4200, Task Manager). When `split_view`, `windows`, `launch`, or `act` targets an elevated app, Orbiter automatically triggers a standard Windows UAC prompt (`runas`) once; once the user accepts, Orbiter routes input/window commands through its private elevated helper and continues seamlessly without restarting Antigravity.
 - Use `dry_run: true` on `act` whenever you want to verify coordinates without injecting real input.

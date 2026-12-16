@@ -1,4 +1,5 @@
 use crate::capture::{CaptureEngine, LogicalRect};
+use crate::elevate::{self, ElevatedBridge};
 use crate::input::{self, MouseButton};
 use crate::overlay::VisualOverlay;
 use crate::safety::KillSwitch;
@@ -18,6 +19,8 @@ pub struct OrbiterState {
     pub uia: UiaEngine,
     pub kill_switch: KillSwitch,
     pub overlay: VisualOverlay,
+    /// On-demand UAC-elevated helper bridge for controlling Administrator windows (e.g., iVMS-4200, Task Manager).
+    pub elevated: ElevatedBridge,
     /// Physical `[x, y, w, h]` of the target app when `split_view` is active (used to crop screenshots & save ~50% vision tokens).
     pub active_target_rect: Option<[i32; 4]>,
     /// Pre-split window state of the chat window (e.g. Antigravity) so `status(hide_overlay=true)` can restore full-screen automatically.
@@ -33,6 +36,7 @@ impl OrbiterState {
             uia: UiaEngine::new(),
             kill_switch: KillSwitch::start(),
             overlay: VisualOverlay::start(),
+            elevated: ElevatedBridge::new(),
             active_target_rect: None,
             saved_chat_window: None,
             last_sent_hash: None,
@@ -310,7 +314,9 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "reset_kill_switch": { "type": "boolean", "description": "Clear aborted kill-switch state." },
                     "hide_overlay": { "type": "boolean", "description": "Hide the active orange border frame and HUD immediately, and restore Antigravity to full-screen if it was maximized before split_view." },
-                    "restore_chat": { "type": "boolean", "description": "When hide_overlay=true, automatically re-maximize Antigravity if it was maximized before split_view (default true)." }
+                    "restore_chat": { "type": "boolean", "description": "When hide_overlay=true, automatically re-maximize Antigravity if it was maximized before split_view (default true)." },
+                    "elevate": { "type": "boolean", "description": "Prompt Windows UAC to start the elevated helper proactively for Administrator windows." },
+                    "stop_elevated": { "type": "boolean", "description": "Stop the elevated helper process if running." }
                 }
             }
         }
@@ -618,14 +624,29 @@ fn execute_single_action(
     dry_run: bool,
     hud: bool,
 ) -> Result<String> {
+    let fg_elevated = !dry_run
+        && !elevate::is_current_process_elevated()
+        && input::foreground_window_info()
+            .map(|w| w.is_elevated)
+            .unwrap_or(false);
+
     match act.kind.as_str() {
         "move" => {
             let (lx, ly) = resolve_target_xy(state, act)?;
             let (px, py) = state.capture.logical_to_physical(lx, ly);
             if !dry_run {
+                let use_elev = fg_elevated || (!elevate::is_current_process_elevated() && input::window_at_point_is_elevated(px, py));
+                if use_elev {
+                    state.elevated.ensure_connected()?;
+                }
                 if hud {
                     let ov = state.overlay.clone();
                     input::mouse_move_smooth(px, py, |cx, cy| ov.move_ring(cx, cy, false))?;
+                    if use_elev {
+                        state.elevated.mouse_move(px, py)?;
+                    }
+                } else if use_elev {
+                    state.elevated.mouse_move(px, py)?;
                 } else {
                     input::mouse_move(px, py)?;
                 }
@@ -641,12 +662,22 @@ fn execute_single_action(
                 _ => (MouseButton::Left, 1),
             };
             if !dry_run {
+                let use_elev = fg_elevated
+                    || (!elevate::is_current_process_elevated()
+                        && input::window_at_point_is_elevated(px, py));
+                if use_elev {
+                    state.elevated.ensure_connected()?;
+                }
                 if hud {
                     let ov = state.overlay.clone();
                     input::mouse_move_smooth(px, py, |cx, cy| ov.move_ring(cx, cy, false))?;
                     state.overlay.move_ring(px, py, true);
                 }
-                input::mouse_click(px, py, btn, clicks)?;
+                if use_elev {
+                    state.elevated.mouse_click(px, py, btn, clicks)?;
+                } else {
+                    input::mouse_click(px, py, btn, clicks)?;
+                }
                 if hud {
                     thread::sleep(Duration::from_millis(260));
                 }
@@ -665,7 +696,16 @@ fn execute_single_action(
             let (pfx, pfy) = state.capture.logical_to_physical(fx, fy);
             let (ptx, pty) = state.capture.logical_to_physical(tx, ty);
             if !dry_run {
-                input::mouse_drag(pfx, pfy, ptx, pty, MouseButton::Left, 10)?;
+                let use_elev = fg_elevated
+                    || (!elevate::is_current_process_elevated()
+                        && (input::window_at_point_is_elevated(pfx, pfy)
+                            || input::window_at_point_is_elevated(ptx, pty)));
+                if use_elev {
+                    state.elevated.ensure_connected()?;
+                    state.elevated.mouse_drag(pfx, pfy, ptx, pty, MouseButton::Left, 10)?;
+                } else {
+                    input::mouse_drag(pfx, pfy, ptx, pty, MouseButton::Left, 10)?;
+                }
             }
             Ok(format!("drag ({fx},{fy}) -> ({tx},{ty})"))
         }
@@ -680,7 +720,19 @@ fn execute_single_action(
                 _ => (None, None),
             };
             if !dry_run {
-                input::mouse_scroll(pos.0, pos.1, dx, dy)?;
+                let point_elev = match pos {
+                    (Some(px), Some(py)) => {
+                        !elevate::is_current_process_elevated()
+                            && input::window_at_point_is_elevated(px, py)
+                    }
+                    _ => false,
+                };
+                if fg_elevated || point_elev {
+                    state.elevated.ensure_connected()?;
+                    state.elevated.mouse_scroll(pos.0, pos.1, dx, dy)?;
+                } else {
+                    input::mouse_scroll(pos.0, pos.1, dx, dy)?;
+                }
             }
             Ok(format!("scroll dx={dx} dy={dy}"))
         }
@@ -688,9 +740,18 @@ fn execute_single_action(
             let text = act.text.as_deref().ok_or_else(|| anyhow!("type requires text"))?;
             let use_clip = act.via_clipboard.unwrap_or(text.len() > 80);
             if !dry_run {
+                if fg_elevated {
+                    state.elevated.ensure_connected()?;
+                }
                 if use_clip {
                     input::clipboard_set(text)?;
-                    input::press_hotkey(&["ctrl".into(), "v".into()])?;
+                    if fg_elevated {
+                        state.elevated.press_hotkey(&["ctrl".into(), "v".into()])?;
+                    } else {
+                        input::press_hotkey(&["ctrl".into(), "v".into()])?;
+                    }
+                } else if fg_elevated {
+                    state.elevated.type_text(text)?;
                 } else {
                     input::type_text(text)?;
                 }
@@ -703,7 +764,12 @@ fn execute_single_action(
         "key" => {
             let k = act.key.as_deref().ok_or_else(|| anyhow!("key requires key"))?;
             if !dry_run {
-                input::press_hotkey(&[k.to_string()])?;
+                if fg_elevated {
+                    state.elevated.ensure_connected()?;
+                    state.elevated.press_hotkey(&[k.to_string()])?;
+                } else {
+                    input::press_hotkey(&[k.to_string()])?;
+                }
                 if hud {
                     thread::sleep(Duration::from_millis(120));
                 }
@@ -713,7 +779,12 @@ fn execute_single_action(
         "hotkey" => {
             let keys = act.keys.as_ref().ok_or_else(|| anyhow!("hotkey requires keys"))?;
             if !dry_run {
-                input::press_hotkey(keys)?;
+                if fg_elevated {
+                    state.elevated.ensure_connected()?;
+                    state.elevated.press_hotkey(keys)?;
+                } else {
+                    input::press_hotkey(keys)?;
+                }
                 if hud {
                     thread::sleep(Duration::from_millis(120));
                 }
@@ -782,21 +853,35 @@ fn tool_windows(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
                 .get("target_ratio")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.50);
-            let (target, chat, target_rect, chat_rect, chat_snapshot) =
-                input::split_view(hwnd, query, chat_query, side, ratio)?;
+            let pre_target = input::resolve_window_public(hwnd, query)?;
+            let needs_elev =
+                pre_target.is_elevated && !elevate::is_current_process_elevated();
+            let (target, chat, target_rect, chat_rect, chat_snapshot) = if needs_elev {
+                state.elevated.ensure_connected()?;
+                state
+                    .elevated
+                    .split_view(hwnd, query, chat_query, side, ratio)?
+            } else {
+                input::split_view(hwnd, query, chat_query, side, ratio)?
+            };
             if state.saved_chat_window.is_none() {
                 state.saved_chat_window = chat_snapshot;
             }
             state.active_target_rect = Some(target_rect);
             state.overlay.show_frame(
                 Some(target_rect),
-                format!("ORBITER  Controlling {}", target.process),
+                format!(
+                    "ORBITER{}  Controlling {}",
+                    if needs_elev { " [ADMIN]" } else { "" },
+                    target.process
+                ),
             );
             let (cx, cy) = input::cursor_position();
             state.overlay.move_ring(cx, cy, false);
             json!({
                 "status": "ok",
                 "action": "split_view",
+                "elevated_helper_used": needs_elev,
                 "target": target,
                 "target_rect": target_rect,
                 "chat": chat,
@@ -813,8 +898,26 @@ fn tool_windows(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
                 .get("args")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
-            let pid = input::launch_app(cmd, &cmd_args)?;
-            json!({ "status": "launched", "command": cmd, "pid": pid })
+            match input::launch_app(cmd, &cmd_args) {
+                Ok(pid) => json!({ "status": "launched", "command": cmd, "pid": pid }),
+                Err(e) => {
+                    let is_740 = e
+                        .downcast_ref::<std::io::Error>()
+                        .and_then(|ioe| ioe.raw_os_error())
+                        == Some(740);
+                    if is_740 {
+                        if state.elevated.is_active() {
+                            let pid = state.elevated.launch_app(cmd, &cmd_args)?;
+                            json!({ "status": "launched_elevated", "command": cmd, "pid": pid })
+                        } else {
+                            elevate::launch_elevated_via_uac(cmd, &cmd_args)?;
+                            json!({ "status": "launched_elevated_uac", "command": cmd })
+                        }
+                    } else {
+                        return Err(e);
+                    }
+                }
+            }
         }
         other => {
             let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).map(|v| v as isize);
@@ -822,8 +925,16 @@ fn tool_windows(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
             let rect: Option<[i32; 4]> = args
                 .get("rect")
                 .and_then(|v| serde_json::from_value(v.clone()).ok());
-            let win = input::manage_window(hwnd, query, other, rect)?;
-            json!({ "status": "ok", "action": other, "window": win })
+            let pre_target = input::resolve_window_public(hwnd, query)?;
+            let needs_elev =
+                pre_target.is_elevated && !elevate::is_current_process_elevated();
+            let win = if needs_elev {
+                state.elevated.ensure_connected()?;
+                state.elevated.manage_window(hwnd, query, other, rect)?
+            } else {
+                input::manage_window(hwnd, query, other, rect)?
+            };
+            json!({ "status": "ok", "action": other, "elevated_helper_used": needs_elev, "window": win })
         }
     };
 
@@ -929,6 +1040,21 @@ fn tool_status(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
         }
     }
 
+    if args
+        .get("elevate")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        state.elevated.ensure_connected()?;
+    }
+    if args
+        .get("stop_elevated")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        state.elevated.disconnect();
+    }
+
     let (pw, ph, lw, lh) = state.capture.screen_dimensions();
     let (cx_phys, cy_phys) = input::cursor_position();
     let (cx, cy) = state.capture.physical_to_logical(cx_phys, cy_phys);
@@ -940,6 +1066,8 @@ fn tool_status(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
         "capture_backend": state.capture.backend_name(),
         "uia_ready": state.uia.is_ready(),
         "kill_switch_aborted": state.kill_switch.is_aborted(),
+        "process_elevated": elevate::is_current_process_elevated(),
+        "elevated_helper_active": state.elevated.is_active(),
         "chat_restored": chat_restored,
         "display": {
             "physical": [pw, ph],
