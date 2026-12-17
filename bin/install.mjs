@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, platform } from "node:os";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { arch, homedir, platform } from "node:os";
 import { join } from "node:path";
 
 const REPO = "ZeroSkere/orbiter";
@@ -18,15 +18,28 @@ async function download(url) {
 }
 
 async function main() {
-  if (platform() !== "win32") {
-    console.error("Orbiter currently supports Windows x64 (DXGI + UI Automation).");
+  const os = platform();
+  const cpu = arch();
+  let assetName;
+  let exeName;
+  if (os === "win32") {
+    assetName = "orbiter-windows-x64.exe";
+    exeName = "orbiter.exe";
+  } else if (os === "darwin") {
+    assetName = cpu === "arm64" ? "orbiter-macos-arm64" : "orbiter-macos-x64";
+    exeName = "orbiter";
+  } else if (os === "linux") {
+    assetName = "orbiter-linux-x64";
+    exeName = "orbiter";
+  } else {
+    console.error(`Unsupported OS: ${os}`);
     process.exit(1);
   }
 
   const pluginDir = join(homedir(), ".gemini", "config", "plugins", "orbiter");
   const binDir = join(pluginDir, "bin");
   const skillDir = join(pluginDir, "skills", "orbiter");
-  const exePath = join(binDir, "orbiter.exe");
+  const exePath = join(binDir, exeName);
   const exePosix = exePath.replace(/\\/g, "/");
 
   const codexDir = join(homedir(), ".codex");
@@ -35,23 +48,23 @@ async function main() {
   const openCodeDir = join(homedir(), ".config", "opencode");
   const openCodeCfg = join(openCodeDir, "opencode.json");
 
-  console.log("\n  ORBITER — Installing Native Rust Computer-Use MCP Engine...\n");
+  console.log(`\n  ORBITER - Installing Native Rust Computer-Use MCP Engine (${os}/${cpu})...\n`);
 
   if (DRY_RUN) {
     console.log(`  [dry-run] Antigravity plugin dir: ${pluginDir}`);
     console.log(`  [dry-run] Codex config path:      ${codexCfg} (configure=${FORCE_CODEX || existsSync(codexDir)})`);
     console.log(`  [dry-run] OpenCode config path:   ${openCodeCfg} (configure=${FORCE_OPENCODE || existsSync(openCodeDir)})`);
-    console.log(`  [dry-run] Would download latest orbiter-windows-x64.exe from github.com/${REPO}`);
+    console.log(`  [dry-run] Would download latest ${assetName} from github.com/${REPO}`);
     return;
   }
 
   mkdirSync(binDir, { recursive: true });
   mkdirSync(skillDir, { recursive: true });
 
-  const releaseUrl = `https://github.com/${REPO}/releases/latest/download/orbiter-windows-x64.exe`;
+  const releaseUrl = `https://github.com/${REPO}/releases/latest/download/${assetName}`;
   const rawBase = `https://raw.githubusercontent.com/${REPO}/main/antigravity-plugin`;
 
-  console.log("  [1/6] Downloading latest orbiter-windows-x64.exe...");
+  console.log(`  [1/6] Downloading latest ${assetName}...`);
   const exeBuf = await download(releaseUrl);
   const oldExe = `${exePath}.old`;
   if (existsSync(oldExe)) {
@@ -65,6 +78,9 @@ async function main() {
     }
   }
   writeFileSync(exePath, exeBuf);
+  if (os !== "win32") {
+    chmodSync(exePath, 0o755);
+  }
 
   console.log("  [2/6] Downloading Antigravity plugin manifest & skill...");
   writeFileSync(join(pluginDir, "plugin.json"), await download(`${rawBase}/plugin.json`));

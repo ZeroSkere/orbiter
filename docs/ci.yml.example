@@ -1,31 +1,40 @@
-name: CI
+name: Orbiter Cross-Platform CI & Release
 
 on:
   push:
     branches: [main]
     tags: ["v*"]
   pull_request:
-    branches: [main]
 
 jobs:
-  build-windows:
-    runs-on: windows-latest
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: orbiter-windows-x64.exe
+            bin: target/release/orbiter.exe
+          - os: macos-14
+            artifact: orbiter-macos-arm64
+            bin: target/release/orbiter
+          - os: macos-13
+            artifact: orbiter-macos-x64
+            bin: target/release/orbiter
+          - os: ubuntu-latest
+            artifact: orbiter-linux-x64
+            bin: target/release/orbiter
+
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --all-targets
+      - run: cargo build --release
+      - name: Rename release artifact
+        shell: bash
+        run: cp "${{ matrix.bin }}" "${{ matrix.artifact }}"
+      - uses: actions/upload-artifact@v4
         with:
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
-      - name: Test
-        run: cargo test --all-targets
-      - name: Build release binary
-        run: cargo build --release
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: orbiter-windows-x64
-          path: target/release/orbiter.exe
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}

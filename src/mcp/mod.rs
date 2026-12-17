@@ -3,6 +3,7 @@ use crate::elevate::{self, ElevatedBridge};
 use crate::input::{self, MouseButton};
 use crate::overlay::VisualOverlay;
 use crate::safety::KillSwitch;
+use crate::sysctx::SysCtxCache;
 use crate::uia::UiaEngine;
 use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
@@ -21,6 +22,8 @@ pub struct OrbiterState {
     pub overlay: VisualOverlay,
     /// On-demand UAC-elevated helper bridge for controlling Administrator windows (e.g., iVMS-4200, Task Manager).
     pub elevated: ElevatedBridge,
+    /// Cached OS/environment intelligence (multi-monitor topology, keyboard layout, user app shortcuts).
+    pub sysctx: SysCtxCache,
     /// Whether the visual orange border overlay is currently active.
     pub overlay_active: bool,
     /// Physical `[x, y, w, h]` of the target app when `split_view` is active (used to crop screenshots & save ~50% vision tokens).
@@ -39,6 +42,7 @@ impl OrbiterState {
             kill_switch: KillSwitch::start(),
             overlay: VisualOverlay::start(),
             elevated: ElevatedBridge::new(),
+            sysctx: SysCtxCache::new(),
             overlay_active: false,
             active_target_rect: None,
             saved_chat_window: None,
@@ -310,6 +314,17 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "system_context",
+            "description": "Inspect OS & user environment: all monitors (bounds/work area), active keyboard layout, standard user folders (Desktop/Documents/Downloads), elevation state, and installed apps/shortcuts (pass app_query like 'ssms|ivms|chrome' to resolve exact launch paths instantly).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "app_query": { "type": "string", "description": "Optional case-insensitive filter (supports '|' OR, e.g. 'ssms|ivms|excel') to find user shortcuts and installed apps." },
+                    "include_apps": { "type": "boolean", "description": "Include top user apps/shortcuts even without app_query (default false to save tokens)." }
+                }
+            }
+        },
+        {
             "name": "status",
             "description": "Return Orbiter engine health, display resolution/scaling, active window, UIA readiness, and kill-switch state.",
             "inputSchema": {
@@ -333,6 +348,7 @@ fn dispatch_tool(state: &mut OrbiterState, name: &str, args: Value) -> Result<Ve
         "windows" => tool_windows(state, args),
         "ui_map" => tool_ui_map(state, args),
         "clipboard" => tool_clipboard(args),
+        "system_context" => tool_system_context(state, args),
         "status" => tool_status(state, args),
         other => Err(anyhow!("unknown tool: {other}")),
     }
@@ -519,6 +535,7 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
 
     // Small settle delay when real input occurred so UI paints the latest frame
     if !dry_run && !actions.is_empty() {
+        state.uia.invalidate_cache();
         thread::sleep(Duration::from_millis(60));
     }
 
@@ -1054,6 +1071,19 @@ fn tool_clipboard(args: Value) -> Result<Vec<Value>> {
     Ok(vec![json!({
         "type": "text",
         "text": serde_json::to_string(&result)?
+    })])
+}
+
+fn tool_system_context(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
+    let app_query = args.get("app_query").and_then(|v| v.as_str());
+    let include_apps = args
+        .get("include_apps")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let ctx = state.sysctx.snapshot(app_query, include_apps);
+    Ok(vec![json!({
+        "type": "text",
+        "text": serde_json::to_string(&ctx)?
     })])
 }
 

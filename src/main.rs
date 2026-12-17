@@ -1,9 +1,12 @@
+mod bar;
 mod capture;
 mod elevate;
 mod input;
 mod mcp;
 mod overlay;
+mod platform;
 mod safety;
+mod sysctx;
 mod uia;
 
 use anyhow::{anyhow, Result};
@@ -97,6 +100,42 @@ fn main() -> Result<()> {
             run_snap(max_width, out, som, quality)
         }
         "ui-map" => run_ui_map(max_width),
+        "bar" => {
+            let start_voice = rest.iter().any(|a| a == "--voice");
+            bar::run_command_bar(start_voice)
+        }
+        "ask" => {
+            let prompt = rest.join(" ");
+            if prompt.trim().is_empty() {
+                return Err(anyhow!("ask requires an instruction: orbiter ask \"open chrome\""));
+            }
+            let status = bar::dispatch_instruction(&prompt)?;
+            println!("{status}");
+            Ok(())
+        }
+        "context" => {
+            let mut app_query: Option<String> = None;
+            let mut include_apps = false;
+            let mut j = 0;
+            while j < rest.len() {
+                match rest[j].as_str() {
+                    "--apps" => {
+                        j += 1;
+                        if let Some(v) = rest.get(j) {
+                            app_query = Some(v.clone());
+                        } else {
+                            include_apps = true;
+                        }
+                    }
+                    _ => {}
+                }
+                j += 1;
+            }
+            let mut cache = sysctx::SysCtxCache::new();
+            let ctx = cache.snapshot(app_query.as_deref(), include_apps);
+            println!("{}", serde_json::to_string_pretty(&ctx)?);
+            Ok(())
+        }
         "helper" => {
             let mut pipe: Option<String> = None;
             let mut j = 0;
@@ -120,7 +159,10 @@ fn print_help() {
 Usage: orbiter [--max-width N] <COMMAND>\n\n\
 Commands:\n  \
 mcp      Start Stdio MCP server (default)\n  \
-doctor   Check display, DXGI/GDI capture, UI Automation, and kill-switch\n  \
+bar      Launch floating Skydive-style Voice & Text Command Bar (Ctrl+Shift+Space) [--voice]\n  \
+ask      Send a one-shot instruction directly to Antigravity\n  \
+context  Inspect OS monitors, keyboard layout, folders, and installed apps [--apps query]\n  \
+doctor   Check display, capture backend, UI Automation, and kill-switch\n  \
 bench    Benchmark capture, SIMD resize, JPEG encode, and UI Automation [--runs N] [--quality Q]\n  \
 snap     Save a screenshot JPEG [--out path] [--som] [--quality Q]\n  \
 ui-map   Print compact interactive UI Automation map of the foreground window",

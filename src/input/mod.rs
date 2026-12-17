@@ -1160,6 +1160,202 @@ pub fn launch_app(command: &str, args: &[String]) -> Result<u32> {
     Ok(child.id())
 }
 
+#[cfg(not(windows))]
+pub fn mouse_move(phys_x: i32, phys_y: i32) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return crate::platform::macos::mouse_move(phys_x, phys_y);
+    #[cfg(target_os = "linux")]
+    return crate::platform::linux::mouse_move(phys_x, phys_y);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (phys_x, phys_y);
+        Err(anyhow!("unsupported OS"))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn mouse_move_smooth<F>(to_x: i32, to_y: i32, mut on_step: F) -> Result<()>
+where
+    F: FnMut(i32, i32),
+{
+    mouse_move(to_x, to_y)?;
+    on_step(to_x, to_y);
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn mouse_click(phys_x: i32, phys_y: i32, button: MouseButton, clicks: u32) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return crate::platform::macos::mouse_click(phys_x, phys_y, button, clicks);
+    #[cfg(target_os = "linux")]
+    return crate::platform::linux::mouse_click(phys_x, phys_y, button, clicks);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (phys_x, phys_y, button, clicks);
+        Err(anyhow!("unsupported OS"))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn mouse_drag(
+    from_x: i32,
+    from_y: i32,
+    to_x: i32,
+    to_y: i32,
+    button: MouseButton,
+    _steps: u32,
+) -> Result<()> {
+    mouse_move(from_x, from_y)?;
+    mouse_click(to_x, to_y, button, 1)
+}
+
+#[cfg(not(windows))]
+pub fn mouse_scroll(
+    phys_x: Option<i32>,
+    phys_y: Option<i32>,
+    dx: i32,
+    dy: i32,
+) -> Result<()> {
+    if let (Some(x), Some(y)) = (phys_x, phys_y) {
+        mouse_move(x, y)?;
+    }
+    #[cfg(target_os = "macos")]
+    return crate::platform::macos::mouse_scroll(dx, dy);
+    #[cfg(target_os = "linux")]
+    {
+        let _ = dx;
+        return crate::platform::linux::mouse_scroll(dy);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (dx, dy);
+        Err(anyhow!("unsupported OS"))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn type_text(text: &str) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return crate::platform::macos::type_text(text);
+    #[cfg(target_os = "linux")]
+    return crate::platform::linux::type_text(text);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = text;
+        Err(anyhow!("unsupported OS"))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn press_hotkey(keys: &[String]) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return crate::platform::macos::press_hotkey(keys);
+    #[cfg(target_os = "linux")]
+    return crate::platform::linux::press_hotkey(keys);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = keys;
+        Err(anyhow!("unsupported OS"))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn clipboard_get() -> Result<String> {
+    #[cfg(target_os = "macos")]
+    return crate::platform::macos::clipboard_get();
+    #[cfg(target_os = "linux")]
+    return crate::platform::linux::clipboard_get();
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    Err(anyhow!("unsupported OS"))
+}
+
+#[cfg(not(windows))]
+pub fn clipboard_set(text: &str) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return crate::platform::macos::clipboard_set(text);
+    #[cfg(target_os = "linux")]
+    return crate::platform::linux::clipboard_set(text);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = text;
+        Err(anyhow!("unsupported OS"))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn list_windows() -> Vec<WindowInfo> {
+    #[cfg(target_os = "macos")]
+    return crate::platform::macos::list_windows();
+    #[cfg(target_os = "linux")]
+    return crate::platform::linux::list_windows();
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+pub fn foreground_window_info() -> Option<WindowInfo> {
+    list_windows().into_iter().find(|w| w.is_foreground)
+}
+
+#[cfg(not(windows))]
+pub fn window_at_point_is_elevated(_phys_x: i32, _phys_y: i32) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn resolve_window_public(hwnd_val: Option<isize>, query: Option<&str>) -> Result<WindowInfo> {
+    let wins = list_windows();
+    if let Some(h) = hwnd_val {
+        if let Some(w) = wins.into_iter().find(|w| w.hwnd == h) {
+            return Ok(w);
+        }
+    }
+    if let Some(q) = query {
+        let ql = q.to_ascii_lowercase();
+        if let Some(w) = wins
+            .into_iter()
+            .find(|w| w.title.to_ascii_lowercase().contains(&ql) || w.process.to_ascii_lowercase().contains(&ql))
+        {
+            return Ok(w);
+        }
+    }
+    Err(anyhow!("no matching window found"))
+}
+
+#[cfg(not(windows))]
+pub fn split_view(
+    _target_hwnd: Option<isize>,
+    target_query: Option<&str>,
+    chat_query: Option<&str>,
+    target_side: &str,
+    target_ratio: f64,
+) -> Result<SplitViewOutcome> {
+    #[cfg(target_os = "macos")]
+    return crate::platform::macos::split_view(target_query, chat_query, target_side, target_ratio);
+    #[cfg(target_os = "linux")]
+    return crate::platform::linux::split_view(target_query, chat_query, target_side, target_ratio);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (target_query, chat_query, target_side, target_ratio);
+        Err(anyhow!("unsupported OS"))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn manage_window(
+    hwnd_val: Option<isize>,
+    query: Option<&str>,
+    _action: &str,
+    _rect: Option<[i32; 4]>,
+) -> Result<WindowInfo> {
+    resolve_window_public(hwnd_val, query)
+}
+
+#[cfg(not(windows))]
+pub fn restore_chat_if_maximized(_snap: WindowSnapshot) -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

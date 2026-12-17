@@ -1,7 +1,7 @@
 use crate::capture::{CaptureEngine, LogicalRect, SomTag};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use windows::Win32::{
@@ -10,10 +10,11 @@ use windows::Win32::{
     UI::{
         Accessibility::{
             CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTreeWalker,
-            UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId,
-            UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId,
-            UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId, UIA_RadioButtonControlTypeId,
-            UIA_SliderControlTypeId, UIA_TabItemControlTypeId, UIA_TreeItemControlTypeId,
+            IUIAutomationValuePattern, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
+            UIA_ComboBoxControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+            UIA_HyperlinkControlTypeId, UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId,
+            UIA_RadioButtonControlTypeId, UIA_SliderControlTypeId, UIA_TabItemControlTypeId,
+            UIA_TreeItemControlTypeId, UIA_ValuePatternId,
         },
         WindowsAndMessaging::GetForegroundWindow,
     },
@@ -28,6 +29,10 @@ pub struct UiElement {
     pub center_x: i32,
     pub center_y: i32,
     pub is_password: bool,
+    pub enabled: bool,
+    pub focused: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,10 +65,24 @@ impl UiMapSnapshot {
             self.scan_ms
         ));
         for e in &self.elements {
-            let pw = if e.is_password { " [PASSWORD]" } else { "" };
+            let mut flags = String::new();
+            if e.is_password {
+                flags.push_str(" [PASSWORD]");
+            }
+            if !e.enabled {
+                flags.push_str(" [disabled]");
+            }
+            if e.focused {
+                flags.push_str(" [focused]");
+            }
+            if let Some(ref v) = e.value {
+                if !e.is_password && !v.is_empty() {
+                    flags.push_str(&format!(" val={v:?}"));
+                }
+            }
             lines.push(format!(
                 "#{} {} {:?}{} @ ({},{})",
-                e.id, e.role, e.name, pw, e.center_x, e.center_y
+                e.id, e.role, e.name, flags, e.center_x, e.center_y
             ));
         }
         lines.join("\n")
@@ -74,6 +93,8 @@ pub struct UiaEngine {
     #[cfg(windows)]
     automation: Option<IUIAutomation>,
     pub last_snapshot: Option<UiMapSnapshot>,
+    last_scan_at: Option<Instant>,
+    last_scan_key: Option<(isize, usize, usize)>,
 }
 
 impl UiaEngine {
@@ -84,7 +105,13 @@ impl UiaEngine {
             #[cfg(windows)]
             automation,
             last_snapshot: None,
+            last_scan_at: None,
+            last_scan_key: None,
         }
+    }
+
+    pub fn invalidate_cache(&mut self) {
+        self.last_scan_at = None;
     }
 
     pub fn is_ready(&self) -> bool {
@@ -123,12 +150,26 @@ impl UiaEngine {
                 return Err(anyhow!("no foreground window available"));
             }
 
+            let hwnd_val = hwnd.0 as isize;
+            let cap_limit = max_elements.clamp(10, 200);
+            let depth_limit = max_depth.clamp(2, 12);
+            let cache_key = (hwnd_val, cap_limit, depth_limit);
+
+            // Fast sub-millisecond UIA cache hit if the same window was scanned < 900ms ago
+            if self.last_scan_key == Some(cache_key) {
+                if let (Some(t), Some(ref prev)) = (self.last_scan_at, &self.last_snapshot) {
+                    if t.elapsed() < Duration::from_millis(900) {
+                        let mut cached = prev.clone();
+                        cached.scan_ms = 0.05;
+                        return Ok(cached);
+                    }
+                }
+            }
+
             let root = unsafe { auto.ElementFromHandle(hwnd)? };
             let walker = unsafe { auto.ControlViewWalker()? };
 
             let mut elements = Vec::with_capacity(max_elements.min(128));
-            let cap_limit = max_elements.clamp(10, 200);
-            let depth_limit = max_depth.clamp(2, 12);
 
             walk_tree(
                 &walker,
@@ -142,11 +183,13 @@ impl UiaEngine {
 
             let scan_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
             let snap = UiMapSnapshot {
-                hwnd: hwnd.0 as isize,
+                hwnd: hwnd_val,
                 scan_ms,
                 elements,
             };
             self.last_snapshot = Some(snap.clone());
+            self.last_scan_at = Some(Instant::now());
+            self.last_scan_key = Some(cache_key);
             Ok(snap)
         }
 
@@ -256,6 +299,27 @@ fn extract_if_interactive(
                 .collect()
         };
 
+        let enabled = node
+            .CurrentIsEnabled()
+            .map(|b| b.as_bool())
+            .unwrap_or(true);
+        let focused = node
+            .CurrentHasKeyboardFocus()
+            .map(|b| b.as_bool())
+            .unwrap_or(false);
+
+        let value = if is_password {
+            None
+        } else if matches!(role, "Edit" | "ComboBox" | "Document") {
+            node.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                .ok()
+                .and_then(|vp| vp.CurrentValue().ok())
+                .map(|b| b.to_string().trim().chars().take(60).collect::<String>())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+
         let (lx0, ly0) = capture.physical_to_logical(rect.left, rect.top);
         let (lx1, ly1) = capture.physical_to_logical(rect.right, rect.bottom);
         let lw = (lx1 - lx0).max(1);
@@ -274,6 +338,9 @@ fn extract_if_interactive(
             center_x: lx0 + lw / 2,
             center_y: ly0 + lh / 2,
             is_password,
+            enabled,
+            focused,
+            value,
         })
     }
 }

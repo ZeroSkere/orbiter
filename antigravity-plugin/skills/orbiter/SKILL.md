@@ -46,7 +46,8 @@ Orbiter is a native Rust MCP server (`orbiter.exe`) engineered to minimize LLM r
 4. **Use `observe(region=...)` for precision zoom.**
    - When reading small text or icons, request a high-res crop of `[x, y, width, height]` rather than guessing.
 
-5. **Use `windows` for instant app/window control.**
+5. **Use `system_context` & `windows` for instant OS awareness and app control.**
+   - Call `system_context(app_query="ssms|ivms|chrome")` to discover exact user shortcuts, installed apps, multi-monitor layout, keyboard language, and folders without guessing paths.
    - Prefer `windows(action="focus", query="...")` or `windows(action="launch", command="...")` over clicking taskbar icons.
 
 6. **Use `via_clipboard: true` for long text.**

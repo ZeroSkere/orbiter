@@ -30,7 +30,7 @@ use windows::{
     },
 };
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogicalRect {
     pub x: i32,
     pub y: i32,
@@ -82,10 +82,20 @@ struct DxgiState {
     height: u32,
 }
 
+struct CachedJpeg {
+    frame_hash: u64,
+    region: Option<LogicalRect>,
+    quality: u8,
+    logical_width: u32,
+    logical_height: u32,
+    jpeg: Vec<u8>,
+}
+
 pub struct CaptureEngine {
     #[cfg(windows)]
     dxgi: Option<DxgiState>,
     last_frame: Option<RawFrame>,
+    last_jpeg: Option<CachedJpeg>,
     resizer: Resizer,
     pub max_width: u32,
 }
@@ -98,6 +108,7 @@ impl CaptureEngine {
             #[cfg(windows)]
             dxgi,
             last_frame: None,
+            last_jpeg: None,
             resizer: Resizer::new(),
             max_width: max_width.clamp(640, 2560),
         }
@@ -109,8 +120,23 @@ impl CaptureEngine {
             if self.dxgi.is_some() {
                 return "dxgi";
             }
+            return "gdi-bitblt";
         }
-        "gdi-bitblt"
+        #[cfg(target_os = "macos")]
+        {
+            return "macos-screencapture";
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if crate::platform::linux::is_wayland() {
+                return "linux-grim-wayland";
+            }
+            return "linux-x11-import";
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        {
+            "unsupported"
+        }
     }
 
     /// Returns `(physical_w, physical_h, logical_w, logical_h)` for the primary display.
@@ -163,6 +189,32 @@ impl CaptureEngine {
         let backend = raw.backend;
         let (lw, lh) = compute_logical_size(pw, ph, max_width);
         let frame_hash = hash_rgb(&raw.rgb);
+        let q = quality.clamp(40, 95);
+
+        // Ultra-fast delta cache: skip SIMD resize + JPEG encode when frame_hash & params are unchanged
+        if som_tags.is_empty() {
+            if let Some(ref c) = self.last_jpeg {
+                if c.frame_hash == frame_hash && c.region == region && c.quality == q {
+                    let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
+                    return Ok(CaptureResult {
+                        jpeg: c.jpeg.clone(),
+                        metrics: CaptureMetrics {
+                            backend: format!("{backend}-cached"),
+                            capture_ms: round2(capture_ms),
+                            resize_ms: 0.0,
+                            encode_ms: 0.0,
+                            total_ms: round2(total_ms),
+                            jpeg_bytes: c.jpeg.len(),
+                            frame_hash,
+                            physical_width: pw,
+                            physical_height: ph,
+                            logical_width: c.logical_width,
+                            logical_height: c.logical_height,
+                        },
+                    });
+                }
+            }
+        }
 
         let t_resize = Instant::now();
         let (mut out_rgb, out_w, out_h) = if let Some(reg) = region {
@@ -194,11 +246,22 @@ impl CaptureEngine {
 
         let t_enc = Instant::now();
         let mut jpeg = Vec::with_capacity((out_w * out_h / 6) as usize);
-        let encoder = Encoder::new(&mut jpeg, quality.clamp(40, 95));
+        let encoder = Encoder::new(&mut jpeg, q);
         encoder
             .encode(&out_rgb, out_w as u16, out_h as u16, ColorType::Rgb)
             .map_err(|e| anyhow!("jpeg encode error: {e}"))?;
         let encode_ms = t_enc.elapsed().as_secs_f64() * 1000.0;
+
+        if som_tags.is_empty() {
+            self.last_jpeg = Some(CachedJpeg {
+                frame_hash,
+                region,
+                quality: q,
+                logical_width: out_w,
+                logical_height: out_h,
+                jpeg: jpeg.clone(),
+            });
+        }
 
         let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
         let metrics = CaptureMetrics {
@@ -246,9 +309,23 @@ impl CaptureEngine {
             Ok(())
         }
 
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
         {
-            Err(anyhow!("screen capture is only implemented for Windows"))
+            let frame = crate::platform::macos::grab_screen()?;
+            self.last_frame = Some(frame);
+            Ok(())
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let frame = crate::platform::linux::grab_screen()?;
+            self.last_frame = Some(frame);
+            Ok(())
+        }
+
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        {
+            Err(anyhow!("screen capture is not supported on this OS"))
         }
     }
 }
@@ -272,7 +349,17 @@ fn primary_screen_size() -> (u32, u32) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn primary_screen_size() -> (u32, u32) {
+    crate::platform::macos::primary_screen_size()
+}
+
+#[cfg(target_os = "linux")]
+fn primary_screen_size() -> (u32, u32) {
+    crate::platform::linux::primary_screen_size()
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn primary_screen_size() -> (u32, u32) {
     (1280, 720)
 }
