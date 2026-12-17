@@ -50,7 +50,11 @@ Orbiter is a native Rust MCP server (`orbiter.exe`) engineered to minimize LLM r
    - Call `system_context(app_query="ssms|ivms|chrome")` to discover exact user shortcuts, installed apps, multi-monitor layout, keyboard language, and folders without guessing paths.
    - Prefer `windows(action="focus", query="...")` or `windows(action="launch", command="...")` over clicking taskbar icons.
 
-6. **Use `via_clipboard: true` for long text.**
+6. **Use `background: true` (`v1.1.0+`) when the user does NOT want to be interrupted.**
+   - Pass `hwnd` to `observe(hwnd=<id>, background=true)` and `target_hwnd` to `act(target_hwnd=<id>, background=true, actions=[...])`.
+   - Orbiter captures the occluded window via `PrintWindow(PW_RENDERFULLCONTENT)` and injects clicks/typing/keys via `PostMessageW` — **never moves the user's mouse, never touches their clipboard, and never steals focus** (so the user can keep chatting in WhatsApp Web uninterrupted).
+
+7. **Use `via_clipboard: true` for long text (foreground mode).**
    - `act` automatically pastes via the native Win32 clipboard for strings >80 chars, or whenever `via_clipboard: true` is set.
 
 ## Safety & Elevated (Admin) Apps

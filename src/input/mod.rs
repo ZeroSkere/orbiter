@@ -7,6 +7,7 @@ use std::time::Duration;
 #[cfg(windows)]
 use windows::Win32::{
     Foundation::{BOOL, HWND, LPARAM, POINT, RECT, WPARAM},
+    Graphics::Gdi::ScreenToClient,
     System::{
         DataExchange::{
             CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
@@ -31,14 +32,17 @@ use windows::Win32::{
             VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP,
         },
         WindowsAndMessaging::{
-            BringWindowToTop, EnumWindows, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
-            GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-            GetWindowThreadProcessId, GWL_STYLE, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+            BringWindowToTop, ChildWindowFromPointEx, EnumChildWindows, EnumWindows, GetCursorPos,
+            GetForegroundWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect,
+            GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, CWP_SKIPDISABLED,
+            CWP_SKIPINVISIBLE, GWL_STYLE, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
             MoveWindow, PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
             SystemParametersInfoW, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
             SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA,
             SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-            SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CLOSE,
+            SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CHAR,
+            WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+            WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
             WS_THICKFRAME, WindowFromPoint,
         },
     },
@@ -1158,6 +1162,221 @@ pub fn launch_app(command: &str, args: &[String]) -> Result<u32> {
         .stderr(Stdio::null())
         .spawn()?;
     Ok(child.id())
+}
+
+// ============================================================================
+// TRUE BACKGROUND MODE (Zero-Focus, Zero-Cursor-Steal Win32 PostMessageW)
+// Lets Orbiter control a background window while the user keeps chatting or
+// working uninterrupted in another app (e.g., WhatsApp Web).
+// ============================================================================
+
+#[cfg(windows)]
+fn make_lparam(x: i32, y: i32) -> LPARAM {
+    let lo = (x as i16 as u16) as usize;
+    let hi = ((y as i16 as u16) as usize) << 16;
+    LPARAM((lo | hi) as isize)
+}
+
+#[cfg(windows)]
+unsafe fn resolve_leaf_child(top_hwnd: HWND, screen_x: i32, screen_y: i32) -> (HWND, i32, i32) {
+    let mut cur = top_hwnd;
+    for _ in 0..16 {
+        let mut pt = POINT {
+            x: screen_x,
+            y: screen_y,
+        };
+        if !ScreenToClient(cur, &mut pt).as_bool() {
+            break;
+        }
+        let child = ChildWindowFromPointEx(cur, pt, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED);
+        if child.0.is_null() || child == cur {
+            return (cur, pt.x, pt.y);
+        }
+        cur = child;
+    }
+    let mut pt = POINT {
+        x: screen_x,
+        y: screen_y,
+    };
+    let _ = ScreenToClient(cur, &mut pt);
+    (cur, pt.x, pt.y)
+}
+
+/// Finds the primary visible child control (e.g., Notepad Edit / RichEdit) inside `top_hwnd`
+/// so `bg_type` and `bg_key` work even if the caller didn't click a specific point first.
+#[cfg(windows)]
+pub fn bg_find_primary_child(top_hwnd_val: isize) -> isize {
+    struct Ctx {
+        best: HWND,
+        best_area: i64,
+    }
+    unsafe extern "system" fn enum_child(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut Ctx);
+        if IsWindowVisible(hwnd).as_bool() {
+            let mut rc = RECT::default();
+            if GetWindowRect(hwnd, &mut rc).is_ok() {
+                let area = ((rc.right - rc.left).max(0) as i64)
+                    * ((rc.bottom - rc.top).max(0) as i64);
+                if area > ctx.best_area {
+                    ctx.best_area = area;
+                    ctx.best = hwnd;
+                }
+            }
+        }
+        BOOL(1)
+    }
+
+    let top = HWND(top_hwnd_val as *mut core::ffi::c_void);
+    let mut ctx = Ctx {
+        best: top,
+        best_area: 0,
+    };
+    unsafe {
+        let _ = EnumChildWindows(
+            top,
+            Some(enum_child),
+            LPARAM(&mut ctx as *mut Ctx as isize),
+        );
+    }
+    ctx.best.0 as isize
+}
+
+/// Maps window-local logical `(lx, ly)` to physical screen coordinates inside `hwnd_val`.
+#[cfg(windows)]
+pub fn window_logical_to_screen(
+    hwnd_val: isize,
+    lx: i32,
+    ly: i32,
+    max_width: u32,
+) -> Result<(i32, i32)> {
+    let hwnd = HWND(hwnd_val as *mut core::ffi::c_void);
+    let mut rc = RECT::default();
+    unsafe {
+        GetWindowRect(hwnd, &mut rc)
+            .map_err(|e| anyhow!("GetWindowRect failed for hwnd {hwnd_val}: {e}"))?;
+    }
+    let pw = (rc.right - rc.left).max(1) as u32;
+    let ph = (rc.bottom - rc.top).max(1) as u32;
+    let (lw, lh) = crate::capture::compute_logical_size(pw, ph, max_width);
+    let ox = ((lx as f64 / lw.max(1) as f64) * pw as f64).round() as i32;
+    let oy = ((ly as f64 / lh.max(1) as f64) * ph as f64).round() as i32;
+    Ok((rc.left + ox, rc.top + oy))
+}
+
+/// Sends a background mouse click directly to `top_hwnd_val` at screen `(screen_x, screen_y)`
+/// WITHOUT moving the physical mouse or stealing focus from the user's active app.
+/// Returns the resolved leaf child `HWND` for subsequent background typing/keys.
+#[cfg(windows)]
+pub fn bg_click(
+    top_hwnd_val: isize,
+    screen_x: i32,
+    screen_y: i32,
+    button: MouseButton,
+    clicks: u32,
+) -> Result<isize> {
+    let top = HWND(top_hwnd_val as *mut core::ffi::c_void);
+    unsafe {
+        let (target, cx, cy) = resolve_leaf_child(top, screen_x, screen_y);
+        let lp = make_lparam(cx, cy);
+        let (down_msg, up_msg, dbl_msg, wflag) = match button {
+            MouseButton::Left => (WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, 0x0001usize),
+            MouseButton::Right => (WM_RBUTTONDOWN, WM_RBUTTONUP, WM_RBUTTONDOWN, 0x0002usize),
+            MouseButton::Middle => (WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MBUTTONDOWN, 0x0010usize),
+        };
+        let _ = PostMessageW(target, down_msg, WPARAM(wflag), lp);
+        let _ = PostMessageW(target, up_msg, WPARAM(0), lp);
+        if clicks >= 2 {
+            thread::sleep(Duration::from_millis(25));
+            let _ = PostMessageW(target, dbl_msg, WPARAM(wflag), lp);
+            let _ = PostMessageW(target, up_msg, WPARAM(0), lp);
+        }
+        Ok(target.0 as isize)
+    }
+}
+
+/// Sends Unicode text directly to a background control via `WM_CHAR` without touching
+/// the user's clipboard or stealing keyboard focus.
+#[cfg(windows)]
+pub fn bg_type(target_hwnd_val: isize, text: &str) -> Result<()> {
+    let target = HWND(target_hwnd_val as *mut core::ffi::c_void);
+    unsafe {
+        for unit in text.encode_utf16() {
+            if unit == b'\n' as u16 {
+                let _ = PostMessageW(target, WM_KEYDOWN, WPARAM(VK_RETURN.0 as usize), LPARAM(0));
+                let _ = PostMessageW(target, WM_KEYUP, WPARAM(VK_RETURN.0 as usize), LPARAM(0));
+            } else {
+                let _ = PostMessageW(target, WM_CHAR, WPARAM(unit as usize), LPARAM(0));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Sends a single key press (`enter`, `tab`, `f5`, `backspace`, etc.) to a background control.
+#[cfg(windows)]
+pub fn bg_key(target_hwnd_val: isize, key: &str) -> Result<()> {
+    let vk = parse_vk(key)?;
+    let target = HWND(target_hwnd_val as *mut core::ffi::c_void);
+    unsafe {
+        let _ = PostMessageW(target, WM_KEYDOWN, WPARAM(vk.0 as usize), LPARAM(0));
+        thread::sleep(Duration::from_millis(10));
+        let _ = PostMessageW(target, WM_KEYUP, WPARAM(vk.0 as usize), LPARAM(0));
+    }
+    Ok(())
+}
+
+/// Sends a vertical scroll wheel message directly to a background window without moving the mouse.
+#[cfg(windows)]
+pub fn bg_scroll(top_hwnd_val: isize, screen_x: i32, screen_y: i32, dy: i32) -> Result<()> {
+    let top = HWND(top_hwnd_val as *mut core::ffi::c_void);
+    unsafe {
+        let (target, _, _) = resolve_leaf_child(top, screen_x, screen_y);
+        let delta = ((dy * 120) as i16 as u16 as usize) << 16;
+        let lp = make_lparam(screen_x, screen_y);
+        let _ = PostMessageW(target, WM_MOUSEWHEEL, WPARAM(delta), lp);
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn bg_find_primary_child(top_hwnd_val: isize) -> isize {
+    top_hwnd_val
+}
+
+#[cfg(not(windows))]
+pub fn window_logical_to_screen(
+    _hwnd_val: isize,
+    lx: i32,
+    ly: i32,
+    _max_width: u32,
+) -> Result<(i32, i32)> {
+    Ok((lx, ly))
+}
+
+#[cfg(not(windows))]
+pub fn bg_click(
+    _top_hwnd_val: isize,
+    _screen_x: i32,
+    _screen_y: i32,
+    _button: MouseButton,
+    _clicks: u32,
+) -> Result<isize> {
+    Err(anyhow!("background PostMessage mode is Windows-only"))
+}
+
+#[cfg(not(windows))]
+pub fn bg_type(_target_hwnd_val: isize, _text: &str) -> Result<()> {
+    Err(anyhow!("background PostMessage mode is Windows-only"))
+}
+
+#[cfg(not(windows))]
+pub fn bg_key(_target_hwnd_val: isize, _key: &str) -> Result<()> {
+    Err(anyhow!("background PostMessage mode is Windows-only"))
+}
+
+#[cfg(not(windows))]
+pub fn bg_scroll(_top_hwnd_val: isize, _screen_x: i32, _screen_y: i32, _dy: i32) -> Result<()> {
+    Err(anyhow!("background PostMessage mode is Windows-only"))
 }
 
 #[cfg(not(windows))]

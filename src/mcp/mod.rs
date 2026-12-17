@@ -217,6 +217,8 @@ fn tool_definitions() -> Value {
                     "som": { "type": "boolean", "description": "Draw numbered Set-of-Marks overlays [1]..[N] for interactive controls in the active window (default false)." },
                     "ui_map": { "type": "boolean", "description": "Include compact interactive UI element table in the text response (default false; auto-true when som=true)." },
                     "full_screen": { "type": "boolean", "description": "Capture full screen even when split_view is active (default false: auto-crops to target app to cut vision tokens in half)." },
+                    "hwnd": { "type": "integer", "description": "Optional target window handle for background PrintWindow capture (captures an occluded window behind other apps without stealing focus!)." },
+                    "background": { "type": "boolean", "description": "Capture the specified hwnd in background mode via PrintWindow without interrupting the user's active app (default false; auto-true when hwnd is set)." },
                     "skip_if_unchanged": { "type": "boolean", "description": "Skip sending an image if screen hash is identical to the previous capture (default false)." },
                     "verbose": { "type": "boolean", "description": "Include detailed timing metrics (default false for minimal text tokens)." }
                 }
@@ -261,6 +263,8 @@ fn tool_definitions() -> Value {
                     "som_after": { "type": "boolean", "description": "Include Set-of-Marks overlay on the post-action screenshot (default false)." },
                     "hud": { "type": "boolean", "description": "Show live click-through action HUD pill, custom ORBITER cursor badge, and click ripple animations (default true)." },
                     "fast": { "type": "boolean", "description": "Skip smooth cursor animations & inter-step pacing for raw max speed (default false: smooth watchable animations)." },
+                    "background": { "type": "boolean", "description": "Execute actions in TRUE BACKGROUND MODE against target_hwnd via Win32 PostMessageW & PrintWindow — never moves the user's mouse, never touches clipboard, never steals focus from apps like WhatsApp Web!" },
+                    "target_hwnd": { "type": "integer", "description": "Target window handle (from windows(action=list)) for background=true execution. Coordinates (x,y) are window-local from observe(hwnd=...)." },
                     "dry_run": { "type": "boolean", "description": "Simulate without injecting real input (default false)." }
                 },
                 "required": ["actions"]
@@ -358,6 +362,44 @@ fn tool_observe(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
     let quality = args.get("quality").and_then(|v| v.as_u64()).unwrap_or(72) as u8;
     let som = args.get("som").and_then(|v| v.as_bool()).unwrap_or(false);
     let include_ui = args.get("ui_map").and_then(|v| v.as_bool()).unwrap_or(som);
+    let bg_hwnd = args.get("hwnd").and_then(|v| v.as_i64()).map(|v| v as isize);
+    let background = args
+        .get("background")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(bg_hwnd.is_some());
+
+    // TRUE BACKGROUND MODE: capture an occluded window via PrintWindow without touching focus!
+    if background {
+        let hwnd = bg_hwnd.ok_or_else(|| anyhow!("background observe requires 'hwnd'"))?;
+        let snap = if som || include_ui {
+            state.uia.scan(&state.capture, Some(hwnd), 80, 8).ok()
+        } else {
+            None
+        };
+        let cap = state.capture.capture_window_jpeg(hwnd, quality, &[])?;
+        let mut meta = json!({
+            "background": true,
+            "hwnd": hwnd,
+            "window_logical": [cap.metrics.logical_width, cap.metrics.logical_height],
+            "backend": cap.metrics.backend,
+            "ms": cap.metrics.total_ms,
+        });
+        if let Some(ref s) = snap {
+            meta["ui_map"] = Value::String(s.compact_text());
+        }
+        return Ok(vec![
+            json!({
+                "type": "image",
+                "data": B64.encode(&cap.jpeg),
+                "mimeType": "image/jpeg"
+            }),
+            json!({
+                "type": "text",
+                "text": serde_json::to_string(&meta)?
+            }),
+        ]);
+    }
+
     let full_screen = args
         .get("full_screen")
         .and_then(|v| v.as_bool())
@@ -476,10 +518,24 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
         .unwrap_or(false);
     let hud = args.get("hud").and_then(|v| v.as_bool()).unwrap_or(true);
     let fast = args.get("fast").and_then(|v| v.as_bool()).unwrap_or(false);
+    let target_hwnd = args
+        .get("target_hwnd")
+        .and_then(|v| v.as_i64())
+        .map(|v| v as isize);
+    let background = args
+        .get("background")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(target_hwnd.is_some());
     let dry_run = args
         .get("dry_run")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+
+    if background {
+        let hwnd = target_hwnd
+            .ok_or_else(|| anyhow!("background act requires 'target_hwnd' (from windows(action=list))"))?;
+        return tool_act_background(state, hwnd, &actions, observe_after, dry_run);
+    }
 
     let animate = hud && !fast;
 
@@ -570,6 +626,132 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
         summary["ui_map"] = Value::String(s.compact_text());
     }
 
+    Ok(vec![
+        json!({
+            "type": "image",
+            "data": B64.encode(&cap.jpeg),
+            "mimeType": "image/jpeg"
+        }),
+        json!({
+            "type": "text",
+            "text": serde_json::to_string(&summary)?
+        }),
+    ])
+}
+
+/// Executes a batch of actions against `target_hwnd` in TRUE BACKGROUND MODE:
+/// never moves the user's physical mouse, never steals focus, never touches clipboard.
+fn tool_act_background(
+    state: &mut OrbiterState,
+    target_hwnd: isize,
+    actions: &[ActionItem],
+    observe_after: bool,
+    dry_run: bool,
+) -> Result<Vec<Value>> {
+    let t_batch = Instant::now();
+    let mut active_child = input::bg_find_primary_child(target_hwnd);
+    let mut executed = Vec::with_capacity(actions.len());
+
+    for (idx, act) in actions.iter().enumerate() {
+        let detail = match act.kind.as_str() {
+            "click" | "double_click" | "right_click" => {
+                let (lx, ly) = resolve_target_xy(state, act)?;
+                let (sx, sy) =
+                    input::window_logical_to_screen(target_hwnd, lx, ly, state.capture.max_width)?;
+                let (btn, clicks) = match act.kind.as_str() {
+                    "double_click" => (MouseButton::Left, 2),
+                    "right_click" => (MouseButton::Right, 1),
+                    _ => (MouseButton::Left, 1),
+                };
+                if !dry_run {
+                    active_child = input::bg_click(target_hwnd, sx, sy, btn, clicks)?;
+                }
+                format!("bg_{} win=({lx},{ly})", act.kind)
+            }
+            "type" => {
+                let text = act.text.as_deref().ok_or_else(|| anyhow!("type requires text"))?;
+                if !dry_run {
+                    input::bg_type(active_child, text)?;
+                }
+                format!("bg_type {} chars", text.len())
+            }
+            "key" => {
+                let k = act.key.as_deref().ok_or_else(|| anyhow!("key requires key"))?;
+                if !dry_run {
+                    input::bg_key(active_child, k)?;
+                }
+                format!("bg_key {k}")
+            }
+            "scroll" => {
+                let dy = act.dy.unwrap_or(-3);
+                let (lx, ly) = (act.x.unwrap_or(200), act.y.unwrap_or(200));
+                let (sx, sy) =
+                    input::window_logical_to_screen(target_hwnd, lx, ly, state.capture.max_width)?;
+                if !dry_run {
+                    input::bg_scroll(target_hwnd, sx, sy, dy)?;
+                }
+                format!("bg_scroll dy={dy}")
+            }
+            "sleep" => {
+                let ms = act.ms.unwrap_or(100).min(5000);
+                if !dry_run {
+                    thread::sleep(Duration::from_millis(ms));
+                }
+                format!("sleep {ms}ms")
+            }
+            "wait_change" => {
+                let timeout = act.timeout_ms.unwrap_or(1500).min(8000);
+                if !dry_run {
+                    let base = state.capture.quick_window_hash(target_hwnd).unwrap_or(0);
+                    let t0 = Instant::now();
+                    while t0.elapsed() < Duration::from_millis(timeout) {
+                        thread::sleep(Duration::from_millis(50));
+                        if let Ok(h) = state.capture.quick_window_hash(target_hwnd) {
+                            if h != base {
+                                break;
+                            }
+                        }
+                    }
+                }
+                format!("bg_wait_change ({timeout}ms)")
+            }
+            other => {
+                return Err(anyhow!(
+                    "action '{other}' is not supported in background mode (use foreground mode for hardware hotkeys/drags)"
+                ));
+            }
+        };
+        executed.push(json!({ "step": idx + 1, "action": act.kind, "detail": detail }));
+    }
+
+    let batch_ms = (t_batch.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+    if !dry_run && !actions.is_empty() {
+        state.uia.invalidate_cache();
+        thread::sleep(Duration::from_millis(60));
+    }
+
+    if !observe_after {
+        return Ok(vec![json!({
+            "type": "text",
+            "text": serde_json::to_string(&json!({
+                "ok": true,
+                "background": true,
+                "target_hwnd": target_hwnd,
+                "steps": executed.len(),
+                "ms": batch_ms
+            }))?
+        })]);
+    }
+
+    let cap = state.capture.capture_window_jpeg(target_hwnd, 72, &[])?;
+    let summary = json!({
+        "ok": true,
+        "background": true,
+        "target_hwnd": target_hwnd,
+        "steps": executed.len(),
+        "ms": batch_ms,
+        "window_logical": [cap.metrics.logical_width, cap.metrics.logical_height],
+    });
     Ok(vec![
         json!({
             "type": "image",

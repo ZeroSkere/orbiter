@@ -8,7 +8,7 @@ use std::time::Instant;
 use windows::{
     core::Interface,
     Win32::{
-        Foundation::HWND,
+        Foundation::{HWND, RECT},
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_HARDWARE,
             Direct3D11::{
@@ -26,7 +26,7 @@ use windows::{
                 DIB_RGB_COLORS, SRCCOPY,
             },
         },
-        UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN},
+        UI::WindowsAndMessaging::{GetSystemMetrics, GetWindowRect, IsIconic, SM_CXSCREEN, SM_CYSCREEN},
     },
 };
 
@@ -167,6 +167,68 @@ impl CaptureEngine {
         self.grab_raw_frame()?;
         let frame = self.last_frame.as_ref().ok_or_else(|| anyhow!("no frame"))?;
         Ok(hash_rgb(&frame.rgb))
+    }
+
+    /// Background-safe window capture using `PrintWindow(PW_RENDERFULLCONTENT)` so Orbiter
+    /// can observe an occluded window WITHOUT stealing focus or interrupting the user.
+    pub fn capture_window_jpeg(
+        &mut self,
+        hwnd_val: isize,
+        quality: u8,
+        som_tags: &[SomTag],
+    ) -> Result<CaptureResult> {
+        let t_total = Instant::now();
+        let t_cap = Instant::now();
+        let raw = grab_window_frame(hwnd_val)?;
+        let capture_ms = t_cap.elapsed().as_secs_f64() * 1000.0;
+
+        let pw = raw.width;
+        let ph = raw.height;
+        let (lw, lh) = compute_logical_size(pw, ph, self.max_width);
+        let frame_hash = hash_rgb(&raw.rgb);
+        let q = quality.clamp(40, 95);
+
+        let t_resize = Instant::now();
+        let (mut out_rgb, out_w, out_h) = if lw == pw && lh == ph {
+            (raw.rgb, pw, ph)
+        } else {
+            (resize_rgb(&mut self.resizer, &raw.rgb, pw, ph, lw, lh)?, lw, lh)
+        };
+        if !som_tags.is_empty() {
+            draw_som_overlays(&mut out_rgb, out_w, out_h, som_tags);
+        }
+        let resize_ms = t_resize.elapsed().as_secs_f64() * 1000.0;
+
+        let t_enc = Instant::now();
+        let mut jpeg = Vec::with_capacity((out_w * out_h / 6) as usize);
+        let encoder = Encoder::new(&mut jpeg, q);
+        encoder
+            .encode(&out_rgb, out_w as u16, out_h as u16, ColorType::Rgb)
+            .map_err(|e| anyhow!("jpeg encode error: {e}"))?;
+        let encode_ms = t_enc.elapsed().as_secs_f64() * 1000.0;
+
+        let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
+        Ok(CaptureResult {
+            jpeg,
+            metrics: CaptureMetrics {
+                backend: raw.backend.to_string(),
+                capture_ms: round2(capture_ms),
+                resize_ms: round2(resize_ms),
+                encode_ms: round2(encode_ms),
+                total_ms: round2(total_ms),
+                jpeg_bytes: 0, // updated below if needed
+                frame_hash,
+                physical_width: pw,
+                physical_height: ph,
+                logical_width: out_w,
+                logical_height: out_h,
+            },
+        })
+    }
+
+    pub fn quick_window_hash(&self, hwnd_val: isize) -> Result<u64> {
+        let raw = grab_window_frame(hwnd_val)?;
+        Ok(hash_rgb(&raw.rgb))
     }
 
     /// Captures the screen (or a logical `region`), optionally draws Set-of-Marks overlays,
@@ -541,6 +603,98 @@ fn grab_gdi_frame() -> Result<RawFrame> {
             backend: "gdi-bitblt",
         })
     }
+}
+
+#[cfg(windows)]
+#[link(name = "user32")]
+extern "system" {
+    fn PrintWindow(hwnd: *mut core::ffi::c_void, hdc_blt: *mut core::ffi::c_void, flags: u32) -> i32;
+}
+
+/// Captures a specific window (`hwnd_val`) directly from DWM offscreen composition
+/// via `PrintWindow(PW_RENDERFULLCONTENT)` — works even when the window is behind other apps!
+#[cfg(windows)]
+fn grab_window_frame(hwnd_val: isize) -> Result<RawFrame> {
+    unsafe {
+        let hwnd = HWND(hwnd_val as *mut core::ffi::c_void);
+        if IsIconic(hwnd).as_bool() {
+            return Err(anyhow!(
+                "target window hwnd {hwnd_val} is minimized (Windows stops rendering minimized surfaces; restore it behind your active window to use background mode)"
+            ));
+        }
+        let mut rect = RECT::default();
+        GetWindowRect(hwnd, &mut rect)
+            .map_err(|e| anyhow!("GetWindowRect failed for hwnd {hwnd_val}: {e}"))?;
+        let w = (rect.right - rect.left).max(1) as u32;
+        let h = (rect.bottom - rect.top).max(1) as u32;
+
+        let hdc_screen = GetDC(HWND::default());
+        let hdc_mem = CreateCompatibleDC(hdc_screen);
+        let hbm = CreateCompatibleBitmap(hdc_screen, w as i32, h as i32);
+        let old = SelectObject(hdc_mem, hbm);
+
+        // PW_RENDERFULLCONTENT (2) captures DWM/Chromium/WPF/Win32 even when occluded
+        let mut ok = PrintWindow(hwnd.0, hdc_mem.0, 2) != 0;
+        if !ok {
+            ok = PrintWindow(hwnd.0, hdc_mem.0, 0) != 0;
+        }
+
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w as i32,
+                biHeight: -(h as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        let lines = if ok {
+            GetDIBits(
+                hdc_mem,
+                hbm,
+                0,
+                h,
+                Some(bgra.as_mut_ptr() as *mut core::ffi::c_void),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        } else {
+            0
+        };
+
+        SelectObject(hdc_mem, old);
+        let _ = DeleteObject(hbm);
+        let _ = DeleteDC(hdc_mem);
+        ReleaseDC(HWND::default(), hdc_screen);
+
+        if lines == 0 {
+            return Err(anyhow!("PrintWindow/GetDIBits failed for hwnd {hwnd_val}"));
+        }
+
+        let mut rgb = vec![0u8; (w * h * 3) as usize];
+        for (chunk, dst) in bgra.chunks_exact(4).zip(rgb.chunks_exact_mut(3)) {
+            dst[0] = chunk[2];
+            dst[1] = chunk[1];
+            dst[2] = chunk[0];
+        }
+
+        Ok(RawFrame {
+            width: w,
+            height: h,
+            rgb,
+            backend: "printwindow-bg",
+        })
+    }
+}
+
+#[cfg(not(windows))]
+fn grab_window_frame(_hwnd_val: isize) -> Result<RawFrame> {
+    Err(anyhow!("background PrintWindow capture is currently Windows-only"))
 }
 
 fn crop_rgb(rgb: &[u8], src_w: u32, x0: u32, y0: u32, cw: u32, ch: u32) -> Vec<u8> {
