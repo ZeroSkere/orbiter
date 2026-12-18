@@ -210,6 +210,23 @@ orbiter ui-map                 # Print interactive controls of active window
 orbiter mcp                    # Start Stdio MCP server (default)
 ```
 
+## Orbiter Ecosystem
+
+**Orbiter** is the ultra-low-latency native Rust **Computer-Use Engine** (OS screen, mouse, keyboard, and Windows UI Automation). Pair it with [**Orbiter Harness**](https://github.com/ZeroSkere/orbiter-harness) for the full autonomous engineering stack:
+
+- **[Orbiter](https://github.com/ZeroSkere/orbiter)** — Native Rust Computer-Use MCP Engine (`DXGI`, `IUIAutomation`, Set-of-Marks, `Esc × 2` kill-switch).
+- **[Orbiter Harness](https://github.com/ZeroSkere/orbiter-harness)** — Autonomous Coding-Agent CLI (`orbiter`, `orbiter code`, `orbiter loop --until`), Multi-Subscription Desktop Harness with Windows System Tray, isolated `git worktree` swarms, and Chrome Extension with live on-page animation.
+
+Install **Orbiter Harness** (Windows / macOS / Linux):
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/ZeroSkere/orbiter-harness/main/install.ps1 | iex
+```
+```sh
+# macOS & Linux
+curl -fsSL https://raw.githubusercontent.com/ZeroSkere/orbiter-harness/main/install.sh | sh
+```
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
