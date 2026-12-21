@@ -1,5 +1,9 @@
+pub mod fast_cmd;
+
 use crate::input;
 use anyhow::Result;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 #[cfg(windows)]
 use windows::{
@@ -10,7 +14,7 @@ use windows::{
             BeginPaint, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject,
             EndPaint, FillRect, RoundRect, SelectObject, SetBkColor, SetBkMode, SetTextColor,
             SetWindowRgn, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_QUALITY, FF_SWISS,
-            FW_SEMIBOLD, HBRUSH, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
+            FW_SEMIBOLD, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -30,12 +34,17 @@ use windows::{
     },
 };
 
-/// Dispatches a text/voice instruction to the running Antigravity window
-/// (focuses Antigravity, pastes prompt into clipboard, and focuses input).
+/// Dispatches a text/voice instruction:
+/// 1. Tries Freefall-inspired 0-token local fast command bypass (<5 ms) first!
+/// 2. Otherwise focuses Antigravity, copies prompt, and submits it cleanly.
 pub fn dispatch_instruction(text: &str) -> Result<String> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Ok("empty".into());
+    }
+
+    if let Some(fast_result) = fast_cmd::try_execute_fast_command(trimmed) {
+        return Ok(fast_result);
     }
 
     // Copy to clipboard so it is immediately ready & never lost
@@ -78,13 +87,13 @@ const ID_BTN_SEND: usize = 1003;
 const HOTKEY_ID: i32 = 4201;
 
 #[cfg(windows)]
-static mut EDIT_HWND: HWND = HWND(core::ptr::null_mut());
+static EDIT_HWND: AtomicIsize = AtomicIsize::new(0);
 #[cfg(windows)]
-static mut MAIN_HWND: HWND = HWND(core::ptr::null_mut());
+static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 #[cfg(windows)]
-static mut DARK_BRUSH: HBRUSH = HBRUSH(core::ptr::null_mut());
+static DARK_BRUSH: AtomicIsize = AtomicIsize::new(0);
 #[cfg(windows)]
-static mut BAR_VISIBLE: bool = true;
+static BAR_VISIBLE: AtomicBool = AtomicBool::new(true);
 
 /// Launches the native floating Skydive-style Voice & Text Command Bar.
 /// Toggle anytime with `Ctrl+Shift+Space`. Click `Mic` (or press `Win+H`) for live voice dictation,
@@ -121,8 +130,9 @@ pub fn run_command_bar(start_voice: bool) -> Result<()> {
             hinst,
             None,
         )?;
-        MAIN_HWND = hwnd;
-        DARK_BRUSH = CreateSolidBrush(COLORREF(0x002A170F)); // #0F172A
+        MAIN_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+        let dark_brush = CreateSolidBrush(COLORREF(0x002A170F)); // #0F172A
+        DARK_BRUSH.store(dark_brush.0 as isize, Ordering::SeqCst);
 
         let rgn = CreateRoundRectRgn(0, 0, BAR_W + 1, BAR_H + 1, 18, 18);
         let _ = SetWindowRgn(hwnd, rgn, true);
@@ -158,7 +168,7 @@ pub fn run_command_bar(start_voice: bool) -> Result<()> {
             hinst,
             None,
         )?;
-        EDIT_HWND = edit;
+        EDIT_HWND.store(edit.0 as isize, Ordering::SeqCst);
         SendMessageW(edit, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
 
         let btn_mic = CreateWindowExW(
@@ -204,7 +214,7 @@ pub fn run_command_bar(start_voice: bool) -> Result<()> {
         let _ = ShowWindow(hwnd, SW_SHOW);
         input::force_foreground(hwnd);
         let _ = SetFocus(edit);
-        BAR_VISIBLE = true;
+        BAR_VISIBLE.store(true, Ordering::SeqCst);
 
         println!("Orbiter Command Bar running (Ctrl+Shift+Space to toggle, Mic / Win+H for voice, Enter to run, Esc to hide)");
 
@@ -223,7 +233,7 @@ pub fn run_command_bar(start_voice: bool) -> Result<()> {
                     continue;
                 } else if vk == VK_ESCAPE.0 {
                     let _ = ShowWindow(hwnd, SW_HIDE);
-                    BAR_VISIBLE = false;
+                    BAR_VISIBLE.store(false, Ordering::SeqCst);
                     continue;
                 }
             }
@@ -233,7 +243,7 @@ pub fn run_command_bar(start_voice: bool) -> Result<()> {
 
         let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
         let _ = DeleteObject(font);
-        let _ = DeleteObject(DARK_BRUSH);
+        let _ = DeleteObject(dark_brush);
     }
     Ok(())
 }
@@ -261,16 +271,19 @@ pub fn run_command_bar(_start_voice: bool) -> Result<()> {
 
 #[cfg(windows)]
 unsafe fn submit_and_hide() {
-    if EDIT_HWND.0.is_null() {
+    let edit_ptr = EDIT_HWND.load(Ordering::SeqCst);
+    if edit_ptr == 0 {
         return;
     }
-    let len = GetWindowTextLengthW(EDIT_HWND);
+    let edit_hwnd = HWND(edit_ptr as *mut core::ffi::c_void);
+    let main_hwnd = HWND(MAIN_HWND.load(Ordering::SeqCst) as *mut core::ffi::c_void);
+    let len = GetWindowTextLengthW(edit_hwnd);
     let mut buf = vec![0u16; (len + 1).max(1) as usize];
-    let copied = GetWindowTextW(EDIT_HWND, &mut buf);
+    let copied = GetWindowTextW(edit_hwnd, &mut buf);
     let text = String::from_utf16_lossy(&buf[..copied as usize]);
-    let _ = SetWindowTextW(EDIT_HWND, w!(""));
-    let _ = ShowWindow(MAIN_HWND, SW_HIDE);
-    BAR_VISIBLE = false;
+    let _ = SetWindowTextW(edit_hwnd, w!(""));
+    let _ = ShowWindow(main_hwnd, SW_HIDE);
+    BAR_VISIBLE.store(false, Ordering::SeqCst);
 
     if !text.trim().is_empty() {
         let _ = dispatch_instruction(&text);
@@ -286,15 +299,16 @@ unsafe extern "system" fn bar_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_HOTKEY if wparam.0 as i32 == HOTKEY_ID => {
-            if BAR_VISIBLE {
+            if BAR_VISIBLE.load(Ordering::SeqCst) {
                 let _ = ShowWindow(hwnd, SW_HIDE);
-                BAR_VISIBLE = false;
+                BAR_VISIBLE.store(false, Ordering::SeqCst);
             } else {
                 let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_SHOWWINDOW | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE);
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 input::force_foreground(hwnd);
-                let _ = SetFocus(EDIT_HWND);
-                BAR_VISIBLE = true;
+                let edit_hwnd = HWND(EDIT_HWND.load(Ordering::SeqCst) as *mut core::ffi::c_void);
+                let _ = SetFocus(edit_hwnd);
+                BAR_VISIBLE.store(true, Ordering::SeqCst);
             }
             LRESULT(0)
         }
@@ -305,7 +319,8 @@ unsafe extern "system" fn bar_wnd_proc(
                 return LRESULT(0);
             }
             if id == ID_BTN_MIC {
-                let _ = SetFocus(EDIT_HWND);
+                let edit_hwnd = HWND(EDIT_HWND.load(Ordering::SeqCst) as *mut core::ffi::c_void);
+                let _ = SetFocus(edit_hwnd);
                 let _ = input::press_hotkey(&["win".into(), "h".into()]);
                 return LRESULT(0);
             }
@@ -315,7 +330,7 @@ unsafe extern "system" fn bar_wnd_proc(
             let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut core::ffi::c_void);
             SetTextColor(hdc, COLORREF(0x00F8FAFC)); // near-white
             SetBkColor(hdc, COLORREF(0x002A170F)); // #0F172A
-            LRESULT(DARK_BRUSH.0 as isize)
+            LRESULT(DARK_BRUSH.load(Ordering::SeqCst))
         }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();

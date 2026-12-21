@@ -6,7 +6,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use std::os::windows::io::FromRawHandle;
@@ -33,6 +33,60 @@ use windows::{
     },
 };
 
+#[cfg(windows)]
+#[link(name = "bcrypt")]
+extern "system" {
+    fn BCryptGenRandom(
+        h_algorithm: *mut core::ffi::c_void,
+        pb_buffer: *mut u8,
+        cb_buffer: u32,
+        dw_flags: u32,
+    ) -> i32;
+}
+
+/// Generates a 256-bit cryptographically secure random hex token (CSPRNG via `BCryptGenRandom`).
+#[cfg(windows)]
+pub fn csprng_hex_token() -> String {
+    let mut buf = [0u8; 32];
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x00000002;
+    let status = unsafe {
+        BCryptGenRandom(
+            core::ptr::null_mut(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status != 0 {
+        // Fallback entropy mix if BCryptGenRandom unexpectedly fails
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = ((t >> ((i % 16) * 8)) as u8) ^ ((std::process::id() as u8).wrapping_add(i as u8));
+        }
+    }
+    let mut hex = String::with_capacity(64);
+    for b in buf {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+#[cfg(not(windows))]
+pub fn csprng_hex_token() -> String {
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{:032x}{:08x}", t, std::process::id())
+}
+
+#[cfg(windows)]
+const PIPE_REJECT_REMOTE_CLIENTS_FLAG: u32 = 0x00000008;
+const HELPER_IDLE_TIMEOUT_SECS: u64 = 300;
 #[cfg(windows)]
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -158,6 +212,7 @@ pub fn launch_elevated_via_uac(_command: &str, _args: &[String]) -> Result<()> {
 struct PipeConn {
     reader: BufReader<File>,
     writer: BufWriter<File>,
+    last_used: Instant,
 }
 
 /// Persistent bridge from the non-elevated MCP server to an on-demand UAC-elevated
@@ -189,6 +244,11 @@ impl ElevatedBridge {
         if is_current_process_elevated() {
             return Ok(());
         }
+        if let Some(ref c) = self.conn {
+            if c.last_used.elapsed() > Duration::from_secs(HELPER_IDLE_TIMEOUT_SECS) {
+                self.disconnect();
+            }
+        }
         if self.conn.is_some() {
             if self.call(json!({ "op": "ping" })).is_ok() {
                 return Ok(());
@@ -196,18 +256,18 @@ impl ElevatedBridge {
             self.conn = None;
         }
 
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let pipe_name = format!(r"\\.\pipe\orbiter-uac-{}-{nanos}", std::process::id());
+        let pipe_nonce = csprng_hex_token();
+        let auth_token = csprng_hex_token();
+        let pipe_name = format!(r"\\.\pipe\orbiter-uac-{}-{}", std::process::id(), &pipe_nonce[..24]);
         let pipe_w = to_wide(&pipe_name);
 
         let raw_handle = unsafe {
             CreateNamedPipeW(
                 PCWSTR(pipe_w.as_ptr()),
                 PIPE_ACCESS_DUPLEX,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                windows::Win32::System::Pipes::NAMED_PIPE_MODE(
+                    PIPE_TYPE_BYTE.0 | PIPE_READMODE_BYTE.0 | PIPE_WAIT.0 | PIPE_REJECT_REMOTE_CLIENTS_FLAG,
+                ),
                 1,
                 65536,
                 65536,
@@ -223,6 +283,9 @@ impl ElevatedBridge {
         let exe_str = exe.to_string_lossy().to_string();
         let verb = to_wide("runas");
         let file_w = to_wide(&exe_str);
+        // Pass auth token via a private 1-time env var? ShellExecuteW inherits parent env,
+        // and we also verify the handshake token over the private pipe!
+        std::env::set_var("ORBITER_HELPER_TOKEN", &auth_token);
         let args_str = format!("helper --pipe \"{pipe_name}\"");
         let args_w = to_wide(&args_str);
 
@@ -283,10 +346,17 @@ impl ElevatedBridge {
 
         let file = unsafe { File::from_raw_handle(raw_handle.0) };
         let file_w_clone = file.try_clone()?;
+        std::env::remove_var("ORBITER_HELPER_TOKEN");
         self.conn = Some(PipeConn {
             reader: BufReader::new(file),
             writer: BufWriter::new(file_w_clone),
+            last_used: Instant::now(),
         });
+        // Authenticate the elevated helper with our 256-bit CSPRNG handshake token
+        if let Err(e) = self.call(json!({ "op": "auth", "token": auth_token })) {
+            self.conn = None;
+            return Err(anyhow!("Elevated helper authentication failed: {e}"));
+        }
         Ok(())
     }
 
@@ -300,6 +370,7 @@ impl ElevatedBridge {
             .conn
             .as_mut()
             .ok_or_else(|| anyhow!("elevated helper is not connected"))?;
+        conn.last_used = Instant::now();
         serde_json::to_writer(&mut conn.writer, &req)?;
         conn.writer.write_all(b"\n")?;
         conn.writer.flush()?;
@@ -465,6 +536,8 @@ pub fn run_helper_server(pipe_name: &str) -> Result<()> {
     let mut reader = BufReader::new(file);
     let mut writer = BufWriter::new(file_w);
 
+    let expected_token = std::env::var("ORBITER_HELPER_TOKEN").ok();
+    let mut authenticated = expected_token.is_none();
     let mut line = String::new();
     loop {
         line.clear();
@@ -490,6 +563,31 @@ pub fn run_helper_server(pipe_name: &str) -> Result<()> {
 
         if req.op == "shutdown" {
             let _ = writeln!(writer, "{{\"ok\":true}}");
+            let _ = writer.flush();
+            break;
+        }
+
+        if req.op == "auth" {
+            let supplied = req.extra.get("token").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(ref exp) = expected_token {
+                if supplied == exp {
+                    authenticated = true;
+                    let _ = writeln!(writer, "{{\"ok\":true}}");
+                } else {
+                    let _ = writeln!(writer, "{{\"ok\":false,\"error\":\"invalid auth token\"}}");
+                    let _ = writer.flush();
+                    break;
+                }
+            } else {
+                authenticated = true;
+                let _ = writeln!(writer, "{{\"ok\":true}}");
+            }
+            let _ = writer.flush();
+            continue;
+        }
+
+        if !authenticated {
+            let _ = writeln!(writer, "{{\"ok\":false,\"error\":\"unauthenticated helper request\"}}");
             let _ = writer.flush();
             break;
         }

@@ -3,6 +3,7 @@ mod capture;
 mod elevate;
 mod input;
 mod mcp;
+mod monitor;
 mod overlay;
 mod platform;
 mod safety;
@@ -104,6 +105,21 @@ fn main() -> Result<()> {
             let start_voice = rest.iter().any(|a| a == "--voice");
             bar::run_command_bar(start_voice)
         }
+        "monitor" => {
+            let mut port: u16 = 4747;
+            let no_open = rest.iter().any(|a| a == "--no-open");
+            let mut j = 0;
+            while j < rest.len() {
+                if rest[j] == "--port" {
+                    j += 1;
+                    if let Some(v) = rest.get(j) {
+                        port = v.parse()?;
+                    }
+                }
+                j += 1;
+            }
+            monitor::run_monitor_foreground(port, !no_open)
+        }
         "ask" => {
             let prompt = rest.join(" ");
             if prompt.trim().is_empty() {
@@ -160,7 +176,8 @@ Usage: orbiter [--max-width N] <COMMAND>\n\n\
 Commands:\n  \
 mcp      Start Stdio MCP server (default)\n  \
 bar      Launch floating Skydive-style Voice & Text Command Bar (Ctrl+Shift+Space) [--voice]\n  \
-ask      Send a one-shot instruction directly to Antigravity\n  \
+monitor  Open live Activity & Transparency Panel showing all foreground/background actions [--port 4747]\n  \
+ask      Send a one-shot instruction (0-token local fast-cmd or dispatch to Antigravity)\n  \
 context  Inspect OS monitors, keyboard layout, folders, and installed apps [--apps query]\n  \
 doctor   Check display, capture backend, UI Automation, and kill-switch\n  \
 bench    Benchmark capture, SIMD resize, JPEG encode, and UI Automation [--runs N] [--quality Q]\n  \

@@ -36,10 +36,28 @@ try {
     }
 
     $ReleaseUrl = "https://github.com/$Repo/releases/latest/download/orbiter-windows-x64.exe"
+    $ChecksumsUrl = "https://github.com/$Repo/releases/latest/download/SHA256SUMS.txt"
     $RawBase = "https://raw.githubusercontent.com/$Repo/main/antigravity-plugin"
 
     Write-Host "  [1/6] Downloading latest orbiter-windows-x64.exe..." -ForegroundColor Gray
     Invoke-WebRequest -Uri $ReleaseUrl -OutFile $ExePath -UseBasicParsing
+
+    # Verify SHA-256 integrity against SHA256SUMS.txt when published in release
+    try {
+        $Sums = (Invoke-WebRequest -Uri $ChecksumsUrl -UseBasicParsing).Content
+        $Match = ($Sums -split "`n") | Where-Object { $_ -match "orbiter-windows-x64\.exe" } | Select-Object -First 1
+        if ($Match) {
+            $Expected = ($Match.Trim() -split "\s+")[0].ToLower()
+            $Actual = (Get-FileHash -Path $ExePath -Algorithm SHA256).Hash.ToLower()
+            if ($Actual -ne $Expected) {
+                Remove-Item $ExePath -Force -ErrorAction SilentlyContinue
+                throw "SHA-256 mismatch! Expected $Expected, got $Actual"
+            }
+            Write-Host "        SHA-256 verified: $($Actual.Substring(0, 16))..." -ForegroundColor Green
+        }
+    } catch {
+        if ($_.Exception.Message -like "SHA-256 mismatch*") { throw }
+    }
 
     Write-Host "  [2/6] Downloading Antigravity plugin manifest & skill..." -ForegroundColor Gray
     Invoke-WebRequest -Uri "$RawBase/plugin.json" -OutFile (Join-Path $PluginDir "plugin.json") -UseBasicParsing

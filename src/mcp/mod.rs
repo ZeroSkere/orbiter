@@ -1,8 +1,12 @@
 use crate::capture::{CaptureEngine, LogicalRect};
 use crate::elevate::{self, ElevatedBridge};
 use crate::input::{self, MouseButton};
+use crate::monitor;
 use crate::overlay::VisualOverlay;
-use crate::safety::KillSwitch;
+use crate::safety::{
+    policy::{self, AuditEntry},
+    KillSwitch,
+};
 use crate::sysctx::SysCtxCache;
 use crate::uia::UiaEngine;
 use anyhow::{anyhow, Result};
@@ -238,7 +242,7 @@ fn tool_definitions() -> Value {
                             "properties": {
                                 "type": {
                                     "type": "string",
-                                    "enum": ["click", "double_click", "right_click", "move", "drag", "scroll", "type", "key", "hotkey", "wait_change", "sleep"]
+                                    "enum": ["click", "double_click", "right_click", "move", "drag", "scroll", "type", "key", "hotkey", "wait_change", "wait_element", "sleep"]
                                 },
                                 "x": { "type": "integer", "description": "Logical X coordinate." },
                                 "y": { "type": "integer", "description": "Logical Y coordinate." },
@@ -253,7 +257,9 @@ fn tool_definitions() -> Value {
                                 "via_clipboard": { "type": "boolean", "description": "Paste via native clipboard + Ctrl+V for instant bulk text." },
                                 "key": { "type": "string", "description": "Single key name (enter, tab, esc, backspace, up, down, f5, a, etc.)." },
                                 "keys": { "type": "array", "items": { "type": "string" }, "description": "Hotkey chord (e.g. [\"ctrl\", \"l\"])." },
-                                "timeout_ms": { "type": "integer", "description": "Max wait for wait_change (default 1500 ms)." },
+                                "timeout_ms": { "type": "integer", "description": "Max wait for wait_change/wait_element (default 1500 ms)." },
+                                "query": { "type": "string", "description": "For wait_element: case-insensitive UIA substring ('|' OR) to wait for." },
+                                "state": { "type": "string", "enum": ["appear", "disappear"], "description": "For wait_element: wait until matching control appears or disappears (default 'appear')." },
                                 "ms": { "type": "integer", "description": "Duration for sleep (max 5000 ms)." }
                             },
                             "required": ["type"]
@@ -265,6 +271,7 @@ fn tool_definitions() -> Value {
                     "fast": { "type": "boolean", "description": "Skip smooth cursor animations & inter-step pacing for raw max speed (default false: smooth watchable animations)." },
                     "background": { "type": "boolean", "description": "Execute actions in TRUE BACKGROUND MODE against target_hwnd via Win32 PostMessageW & PrintWindow — never moves the user's mouse, never touches clipboard, never steals focus from apps like WhatsApp Web!" },
                     "target_hwnd": { "type": "integer", "description": "Target window handle (from windows(action=list)) for background=true execution. Coordinates (x,y) are window-local from observe(hwnd=...)." },
+                    "allow_sensitive": { "type": "boolean", "description": "Explicitly override Orbiter's safety policy guardrail after user confirmation (default false)." },
                     "dry_run": { "type": "boolean", "description": "Simulate without injecting real input (default false)." }
                 },
                 "required": ["actions"]
@@ -329,6 +336,23 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "annotate",
+            "description": "Skydive-style 'Show / Guide' mode: highlight a UI region, coordinate, or element_id with a glowing orange spotlight frame and callout label WITHOUT moving the mouse or clicking.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "label": { "type": "string", "description": "Short guidance label to show above the highlighted region." },
+                    "element_id": { "type": "integer", "description": "Optional element_id from latest ui_map." },
+                    "x": { "type": "integer", "description": "Logical X coordinate (top-left if width/height given, else center)." },
+                    "y": { "type": "integer", "description": "Logical Y coordinate." },
+                    "width": { "type": "integer", "description": "Optional logical width of spotlight box (default 120)." },
+                    "height": { "type": "integer", "description": "Optional logical height of spotlight box (default 52)." },
+                    "duration_ms": { "type": "integer", "description": "How long to display the guide spotlight (default 5000 ms, max 30000 ms)." }
+                },
+                "required": ["label"]
+            }
+        },
+        {
             "name": "status",
             "description": "Return Orbiter engine health, display resolution/scaling, active window, UIA readiness, and kill-switch state.",
             "inputSchema": {
@@ -338,7 +362,8 @@ fn tool_definitions() -> Value {
                     "hide_overlay": { "type": "boolean", "description": "Hide the active orange border frame and HUD immediately, and restore Antigravity to full-screen if it was maximized before split_view." },
                     "restore_chat": { "type": "boolean", "description": "When hide_overlay=true, automatically re-maximize Antigravity if it was maximized before split_view (default true)." },
                     "elevate": { "type": "boolean", "description": "Prompt Windows UAC to start the elevated helper proactively for Administrator windows." },
-                    "stop_elevated": { "type": "boolean", "description": "Stop the elevated helper process if running." }
+                    "stop_elevated": { "type": "boolean", "description": "Stop the elevated helper process if running." },
+                    "open_monitor": { "type": "boolean", "description": "Launch the local Live Activity & Transparency Panel (http://127.0.0.1:4747) so the user can watch all foreground/background actions." }
                 }
             }
         }
@@ -353,6 +378,7 @@ fn dispatch_tool(state: &mut OrbiterState, name: &str, args: Value) -> Result<Ve
         "ui_map" => tool_ui_map(state, args),
         "clipboard" => tool_clipboard(args),
         "system_context" => tool_system_context(state, args),
+        "annotate" => tool_annotate(state, args),
         "status" => tool_status(state, args),
         other => Err(anyhow!("unknown tool: {other}")),
     }
@@ -499,6 +525,8 @@ struct ActionItem {
     key: Option<String>,
     keys: Option<Vec<String>>,
     timeout_ms: Option<u64>,
+    query: Option<String>,
+    state: Option<String>,
     ms: Option<u64>,
 }
 
@@ -530,6 +558,40 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
         .get("dry_run")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let allow_sensitive = args
+        .get("allow_sensitive")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    // Check high-risk safety policy before executing real input
+    if !dry_run {
+        let target_desc = if let Some(h) = target_hwnd {
+            input::resolve_window_public(Some(h), None)
+                .map(|w| format!("{} ({})", w.title, w.process))
+                .unwrap_or_else(|_| format!("hwnd:{h}"))
+        } else {
+            input::foreground_window_info()
+                .map(|w| format!("{} ({})", w.title, w.process))
+                .unwrap_or_else(|| "desktop".into())
+        };
+        for act in &actions {
+            if let Err(reason) =
+                policy::check_action_policy(&target_desc, act.text.as_deref(), allow_sensitive)
+            {
+                policy::record_audit(&AuditEntry {
+                    ts_ms: policy::now_epoch_ms(),
+                    mode: "blocked".into(),
+                    tool: "act".into(),
+                    action: act.kind.clone(),
+                    target: target_desc,
+                    detail: reason.clone(),
+                    status: "blocked".into(),
+                    ms: 0.0,
+                });
+                return Err(anyhow!("{reason}"));
+            }
+        }
+    }
 
     if background {
         let hwnd = target_hwnd
@@ -543,11 +605,24 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
     let t_batch = Instant::now();
     let mut executed = Vec::with_capacity(actions.len());
     let mut aborted = false;
+    let mut yielded_to_user = false;
+    let mut expected_cursor: Option<(i32, i32)> = None;
 
     for (idx, act) in actions.iter().enumerate() {
         if state.kill_switch.is_aborted() {
             aborted = true;
             break;
+        }
+        // Skydive-style Human-Takeover Interrupt: if the human physically moved the mouse >45px, yield immediately!
+        if !dry_run {
+            if let Some((ex, ey)) = expected_cursor {
+                let (cx, cy) = input::cursor_position();
+                if ((cx - ex) as f64).hypot((cy - ey) as f64) > 45.0 {
+                    yielded_to_user = true;
+                    crate::safety::release_all_inputs();
+                    break;
+                }
+            }
         }
 
         if hud && !dry_run {
@@ -556,10 +631,60 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
         }
 
         let step_desc = execute_single_action(state, act, dry_run, animate)?;
+        if !dry_run && matches!(act.kind.as_str(), "move" | "click" | "double_click" | "right_click" | "drag") {
+            expected_cursor = Some(input::cursor_position());
+        }
         executed.push(json!({ "step": idx + 1, "action": act.kind, "detail": step_desc }));
     }
 
     let batch_ms = (t_batch.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+    let fg_now = input::foreground_window_info();
+    let fg_label = fg_now
+        .as_ref()
+        .map(|w| format!("{} ({})", w.title, w.process))
+        .unwrap_or_else(|| "desktop".into());
+    let mode_tag = if fg_now.as_ref().map(|w| w.is_elevated).unwrap_or(false) {
+        "admin"
+    } else {
+        "foreground"
+    };
+    let status_tag = if aborted {
+        "aborted"
+    } else if yielded_to_user {
+        "yielded_to_user"
+    } else {
+        "ok"
+    };
+    if !dry_run {
+        let summary_actions: Vec<String> = executed
+            .iter()
+            .filter_map(|e| e.get("detail").and_then(|v| v.as_str()).map(String::from))
+            .collect();
+        policy::record_audit(&AuditEntry {
+            ts_ms: policy::now_epoch_ms(),
+            mode: mode_tag.into(),
+            tool: "act".into(),
+            action: format!("{} step(s)", executed.len()),
+            target: fg_label,
+            detail: policy::sanitize_detail(&summary_actions.join(" -> "), false),
+            status: status_tag.into(),
+            ms: batch_ms,
+        });
+    }
+
+    if yielded_to_user {
+        state.overlay.hide();
+        state.overlay_active = false;
+        return Ok(vec![json!({
+            "type": "text",
+            "text": serde_json::to_string(&json!({
+                "status": "yielded_to_user",
+                "reason": "Human mouse movement detected (>45px) — yielded control immediately",
+                "executed": executed,
+                "batch_ms": batch_ms
+            }))?
+        })]);
+    }
 
     if aborted {
         state.overlay.hide();
@@ -692,6 +817,44 @@ fn tool_act_background(
                 }
                 format!("bg_scroll dy={dy}")
             }
+                "wait_element" => {
+                let query = act
+                    .query
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("wait_element requires query"))?;
+                let want_appear = act.state.as_deref().unwrap_or("appear") != "disappear";
+                let timeout = act.timeout_ms.unwrap_or(3000).min(15_000);
+                let mut msg = format!("bg_wait_element '{query}' timeout ({timeout}ms)");
+                if !dry_run {
+                    let terms: Vec<String> = query
+                        .split('|')
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let t0 = Instant::now();
+                    while t0.elapsed() < Duration::from_millis(timeout) {
+                        state.uia.invalidate_cache();
+                        if let Ok(snap) = state.uia.scan(&state.capture, Some(target_hwnd), 100, 8) {
+                            let found = snap.elements.iter().any(|e| {
+                                let nl = e.name.to_ascii_lowercase();
+                                let rl = e.role.to_ascii_lowercase();
+                                terms.iter().any(|t| nl.contains(t) || rl.contains(t))
+                            });
+                            if found == want_appear {
+                                msg = format!(
+                                    "bg_wait_element '{}' {} after {}ms",
+                                    query,
+                                    if want_appear { "appeared" } else { "disappeared" },
+                                    t0.elapsed().as_millis()
+                                );
+                                break;
+                            }
+                        }
+                        thread::sleep(Duration::from_millis(120));
+                    }
+                }
+                msg
+            }
             "sleep" => {
                 let ms = act.ms.unwrap_or(100).min(5000);
                 if !dry_run {
@@ -725,6 +888,25 @@ fn tool_act_background(
     }
 
     let batch_ms = (t_batch.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+    if !dry_run {
+        let target_name = input::resolve_window_public(Some(target_hwnd), None)
+            .map(|w| format!("{} ({})", w.title, w.process))
+            .unwrap_or_else(|_| format!("hwnd:{target_hwnd}"));
+        let summary_actions: Vec<String> = executed
+            .iter()
+            .filter_map(|e| e.get("detail").and_then(|v| v.as_str()).map(String::from))
+            .collect();
+        policy::record_audit(&AuditEntry {
+            ts_ms: policy::now_epoch_ms(),
+            mode: "background".into(),
+            tool: "act".into(),
+            action: format!("{} bg step(s)", executed.len()),
+            target: target_name,
+            detail: policy::sanitize_detail(&summary_actions.join(" -> "), false),
+            status: "ok".into(),
+            ms: batch_ms,
+        });
+    }
     if !dry_run && !actions.is_empty() {
         state.uia.invalidate_cache();
         thread::sleep(Duration::from_millis(60));
@@ -1016,7 +1198,49 @@ fn execute_single_action(
             }
             Ok(format!("wait_change timeout ({timeout}ms)"))
         }
-        "sleep" => {
+            "wait_element" => {
+                let query = act
+                    .query
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("wait_element requires query"))?;
+                let want_appear = act.state.as_deref().unwrap_or("appear") != "disappear";
+                let timeout = act.timeout_ms.unwrap_or(3000).min(15_000);
+                let mut msg = format!("bg_wait_element '{query}' timeout ({timeout}ms)");
+                if !dry_run {
+                    let terms: Vec<String> = query
+                        .split('|')
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let t0 = Instant::now();
+                    while t0.elapsed() < Duration::from_millis(timeout) {
+                        if state.kill_switch.is_aborted() {
+                            msg = "wait_element aborted".into();
+                            break;
+                        }
+                        state.uia.invalidate_cache();
+                        if let Ok(snap) = state.uia.scan(&state.capture, None, 100, 8) {
+                            let found = snap.elements.iter().any(|e| {
+                                let nl = e.name.to_ascii_lowercase();
+                                let rl = e.role.to_ascii_lowercase();
+                                terms.iter().any(|t| nl.contains(t) || rl.contains(t))
+                            });
+                            if found == want_appear {
+                                msg = format!(
+                                    "wait_element '{}' {} after {}ms",
+                                    query,
+                                    if want_appear { "appeared" } else { "disappeared" },
+                                    t0.elapsed().as_millis()
+                                );
+                                break;
+                            }
+                        }
+                        thread::sleep(Duration::from_millis(120));
+                    }
+                }
+                Ok(msg)
+            }
+            "sleep" => {
             let ms = act.ms.unwrap_or(100).min(5000);
             if !dry_run {
                 let mut left = ms;
@@ -1269,6 +1493,65 @@ fn tool_system_context(state: &mut OrbiterState, args: Value) -> Result<Vec<Valu
     })])
 }
 
+fn tool_annotate(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
+    let label = args
+        .get("label")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("annotate requires label"))?;
+    let duration_ms = args
+        .get("duration_ms")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(5000);
+
+    let (lx, ly, lw, lh) = if let Some(eid) = args.get("element_id").and_then(|v| v.as_u64()) {
+        let snap = state
+            .uia
+            .last_snapshot
+            .as_ref()
+            .ok_or_else(|| anyhow!("no cached ui_map; call ui_map or observe(som=true) first"))?;
+        let el = snap
+            .find_by_id(eid as u32)
+            .ok_or_else(|| anyhow!("element_id {eid} not found"))?;
+        (el.rect.x, el.rect.y, el.rect.width.max(40), el.rect.height.max(28))
+    } else {
+        let x = args.get("x").and_then(|v| v.as_i64()).unwrap_or(400) as i32;
+        let y = args.get("y").and_then(|v| v.as_i64()).unwrap_or(300) as i32;
+        let w = args.get("width").and_then(|v| v.as_i64()).unwrap_or(140) as i32;
+        let h = args.get("height").and_then(|v| v.as_i64()).unwrap_or(56) as i32;
+        (x, y, w, h)
+    };
+
+    let (px0, py0) = state.capture.logical_to_physical(lx, ly);
+    let (px1, py1) = state.capture.logical_to_physical(lx + lw, ly + lh);
+    let rect = [px0, py0, (px1 - px0).max(24), (py1 - py0).max(24)];
+
+    state.overlay.annotate(rect, label, duration_ms);
+    let fg_label = input::foreground_window_info()
+        .map(|w| format!("{} ({})", w.title, w.process))
+        .unwrap_or_else(|| "desktop".into());
+    policy::record_audit(&AuditEntry {
+        ts_ms: policy::now_epoch_ms(),
+        mode: "annotate".into(),
+        tool: "annotate".into(),
+        action: format!("guide ({lx},{ly} {lw}x{lh})"),
+        target: fg_label,
+        detail: policy::sanitize_detail(label, false),
+        status: "ok".into(),
+        ms: 0.2,
+    });
+
+    Ok(vec![json!({
+        "type": "text",
+        "text": serde_json::to_string(&json!({
+            "status": "ok",
+            "mode": "annotate",
+            "rect_physical": rect,
+            "label": label,
+            "duration_ms": duration_ms
+        }))?
+    })])
+}
+
 fn tool_status(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
     if args
         .get("reset_kill_switch")
@@ -1312,6 +1595,15 @@ fn tool_status(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
         state.elevated.disconnect();
     }
 
+    let mut monitor_url: Option<String> = None;
+    if args
+        .get("open_monitor")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        monitor_url = Some(monitor::ensure_monitor_background(4747, true)?);
+    }
+
     let (pw, ph, lw, lh) = state.capture.screen_dimensions();
     let (cx_phys, cy_phys) = input::cursor_position();
     let (cx, cy) = state.capture.physical_to_logical(cx_phys, cy_phys);
@@ -1326,6 +1618,8 @@ fn tool_status(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
         "process_elevated": elevate::is_current_process_elevated(),
         "elevated_helper_active": state.elevated.is_active(),
         "chat_restored": chat_restored,
+        "audit_log": policy::audit_log_path().to_string_lossy(),
+        "monitor_url": monitor_url,
         "display": {
             "physical": [pw, ph],
             "logical": [lw, lh],

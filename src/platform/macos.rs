@@ -22,7 +22,8 @@ pub fn primary_screen_size() -> (u32, u32) {
 }
 
 pub fn grab_screen() -> Result<RawFrame> {
-    let tmp = std::env::temp_dir().join(format!("orbiter-cap-{}.bmp", std::process::id()));
+    let nonce = crate::elevate::csprng_hex_token();
+    let tmp = std::env::temp_dir().join(format!("orbiter-cap-{}-{}.bmp", std::process::id(), &nonce[..16]));
     let status = Command::new("screencapture")
         .args(["-x", "-t", "bmp", &tmp.to_string_lossy()])
         .status()?;
@@ -134,9 +135,11 @@ pub fn mouse_scroll(dx: i32, dy: i32) -> Result<()> {
 }
 
 pub fn type_text(text: &str) -> Result<()> {
-    let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
-    let script = format!("tell application \"System Events\" to keystroke \"{escaped}\"");
-    let st = Command::new("osascript").args(["-e", &script]).status()?;
+    // Pass text via osascript argv (`on run argv`) — zero AppleScript string interpolation / injection!
+    let script = "on run argv\ntell application \"System Events\" to keystroke (item 1 of argv)\nend run";
+    let st = Command::new("osascript")
+        .args(["-e", script, "--", text])
+        .status()?;
     if !st.success() {
         return Err(anyhow!("macOS type_text failed — grant Accessibility permission"));
     }
@@ -160,14 +163,22 @@ pub fn press_hotkey(keys: &[String]) -> Result<()> {
     } else {
         format!(" using {{{}}}", mods.join(", "))
     };
-    let script = match main_key.as_str() {
-        "enter" | "return" => format!("tell application \"System Events\" to key code 36{using_clause}"),
-        "esc" | "escape" => format!("tell application \"System Events\" to key code 53{using_clause}"),
-        "tab" => format!("tell application \"System Events\" to key code 48{using_clause}"),
-        "backspace" => format!("tell application \"System Events\" to key code 51{using_clause}"),
-        other => format!("tell application \"System Events\" to keystroke \"{other}\"{using_clause}"),
+    let (script, extra_arg): (String, Option<&str>) = match main_key.as_str() {
+        "enter" | "return" => (format!("tell application \"System Events\" to key code 36{using_clause}"), None),
+        "esc" | "escape" => (format!("tell application \"System Events\" to key code 53{using_clause}"), None),
+        "tab" => (format!("tell application \"System Events\" to key code 48{using_clause}"), None),
+        "backspace" => (format!("tell application \"System Events\" to key code 51{using_clause}"), None),
+        other => (
+            format!("on run argv\ntell application \"System Events\" to keystroke (item 1 of argv){using_clause}\nend run"),
+            Some(other),
+        ),
     };
-    let _ = Command::new("osascript").args(["-e", &script]).status()?;
+    let mut cmd = Command::new("osascript");
+    cmd.args(["-e", &script]);
+    if let Some(a) = extra_arg {
+        cmd.args(["--", a]);
+    }
+    let _ = cmd.status()?;
     Ok(())
 }
 
@@ -246,24 +257,29 @@ pub fn split_view(
         .cloned();
 
     let script = format!(
-        "tell application \"System Events\" \n\
+        "on run argv\n\
+         set chatProc to item 1 of argv\n\
+         set targetProc to item 2 of argv\n\
+         tell application \"System Events\"\n\
            try\n\
-             tell process \"{}\" to set {{position of window 1, size of window 1}} to {{{{{}, {}}}, {{{}, {}}}}}\n\
+             tell process chatProc to set {{position of window 1, size of window 1}} to {{{{{}, {}}}, {{{}, {}}}}}\n\
            end try\n\
-           tell process \"{}\"\n\
+           tell process targetProc\n\
              set frontmost to true\n\
              try\n\
                set position of window 1 to {{{}, {}}}\n\
                set size of window 1 to {{{}, {}}}\n\
              end try\n\
            end tell\n\
-         end tell",
-        chat.as_ref().map(|c| c.process.as_str()).unwrap_or("Antigravity"),
+         end tell\n\
+         end run",
         c_rect[0], c_rect[1], c_rect[2], c_rect[3],
-        target.process,
         t_rect[0], t_rect[1], t_rect[2], t_rect[3]
     );
-    let _ = Command::new("osascript").args(["-e", &script]).status();
+    let chat_name = chat.as_ref().map(|c| c.process.as_str()).unwrap_or("Antigravity");
+    let _ = Command::new("osascript")
+        .args(["-e", &script, "--", chat_name, &target.process])
+        .status();
 
     Ok(SplitViewOutcome {
         target,

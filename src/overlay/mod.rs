@@ -41,6 +41,11 @@ enum OverlayCmd {
         x: i32,
         y: i32,
     },
+    Annotate {
+        rect: [i32; 4],
+        label: String,
+        duration_ms: u64,
+    },
     HideAll,
 }
 
@@ -100,6 +105,16 @@ impl VisualOverlay {
                     y: phys_y,
                 });
             }
+        }
+    }
+
+    pub fn annotate(&self, rect: [i32; 4], label: impl Into<String>, duration_ms: u64) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(OverlayCmd::Annotate {
+                rect,
+                label: label.into(),
+                duration_ms: duration_ms.clamp(500, 30_000),
+            });
         }
     }
 
@@ -261,6 +276,7 @@ fn run_overlay_loop(rx: mpsc::Receiver<OverlayCmd>) {
         let mut active_rect: Option<[i32; 4]> = None;
         let mut visible = false;
         let mut last_activity = Instant::now();
+        let mut auto_hide_ms: u64 = IDLE_AUTO_HIDE_SECS * 1000;
         let mut active_ripple: Option<RippleAnim> = None;
         let mut msg = MSG::default();
 
@@ -279,6 +295,21 @@ fn run_overlay_loop(rx: mpsc::Receiver<OverlayCmd>) {
                         position_borders(&borders, area);
                         position_hud(hud_hwnd, area);
                         visible = true;
+                        auto_hide_ms = IDLE_AUTO_HIDE_SECS * 1000;
+                        last_activity = Instant::now();
+                    }
+                    OverlayCmd::Annotate {
+                        rect,
+                        label,
+                        duration_ms,
+                    } => {
+                        if let Ok(mut guard) = HUD_TEXT.lock() {
+                            *guard = format!("GUIDE  {label}");
+                        }
+                        position_borders(&borders, rect);
+                        position_hud(hud_hwnd, rect);
+                        visible = true;
+                        auto_hide_ms = duration_ms;
                         last_activity = Instant::now();
                     }
                     OverlayCmd::ShowAction(text) => {
@@ -292,6 +323,7 @@ fn run_overlay_loop(rx: mpsc::Receiver<OverlayCmd>) {
                         position_borders(&borders, area);
                         position_hud(hud_hwnd, area);
                         visible = true;
+                        auto_hide_ms = IDLE_AUTO_HIDE_SECS * 1000;
                         last_activity = Instant::now();
                     }
                     OverlayCmd::MoveCursor { x, y } => {
@@ -360,7 +392,7 @@ fn run_overlay_loop(rx: mpsc::Receiver<OverlayCmd>) {
                 }
             }
 
-            if visible && last_activity.elapsed() > Duration::from_secs(IDLE_AUTO_HIDE_SECS) {
+            if visible && last_activity.elapsed() > Duration::from_millis(auto_hide_ms) {
                 active_ripple = None;
                 hide_windows(hud_hwnd, cursor_hwnd, ripple_hwnd, &borders);
                 visible = false;

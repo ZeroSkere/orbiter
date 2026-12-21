@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { arch, homedir, platform } from "node:os";
 import { join } from "node:path";
@@ -66,6 +67,24 @@ async function main() {
 
   console.log(`  [1/6] Downloading latest ${assetName}...`);
   const exeBuf = await download(releaseUrl);
+  // Verify SHA-256 against SHA256SUMS.txt when available
+  try {
+    const sumsRes = await fetch(`https://github.com/${REPO}/releases/latest/download/SHA256SUMS.txt`, { redirect: "follow" });
+    if (sumsRes.ok) {
+      const sumsTxt = await sumsRes.text();
+      const line = sumsTxt.split(/\r?\n/).find((l) => l.includes(assetName));
+      if (line) {
+        const expected = line.trim().split(/\s+/)[0].toLowerCase();
+        const actual = createHash("sha256").update(exeBuf).digest("hex").toLowerCase();
+        if (actual !== expected) {
+          throw new Error(`SHA-256 mismatch for ${assetName}: expected ${expected}, got ${actual}`);
+        }
+        console.log(`        SHA-256 verified: ${actual.slice(0, 16)}...`);
+      }
+    }
+  } catch (e) {
+    if (String(e.message || "").includes("SHA-256 mismatch")) throw e;
+  }
   const oldExe = `${exePath}.old`;
   if (existsSync(oldExe)) {
     try { rmSync(oldExe, { force: true }); } catch {}

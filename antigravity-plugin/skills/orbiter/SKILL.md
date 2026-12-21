@@ -57,8 +57,10 @@ Orbiter is a native Rust MCP server (`orbiter.exe`) engineered to minimize LLM r
 7. **Use `via_clipboard: true` for long text (foreground mode).**
    - `act` automatically pastes via the native Win32 clipboard for strings >80 chars, or whenever `via_clipboard: true` is set.
 
-## Safety & Elevated (Admin) Apps
-- Pressing **`Esc` twice within 600 ms** immediately aborts any running `act` batch and releases all held keys/mouse buttons.
-- Password fields (`IsPassword`) are never read by `ui_map`.
-- **Automatic UAC Elevation (`v0.6.0+`):** `windows(action="list")` reports `is_elevated: true` on Administrator apps (e.g., iVMS-4200, Task Manager). When `split_view`, `windows`, `launch`, or `act` targets an elevated app, Orbiter automatically triggers a standard Windows UAC prompt (`runas`) once; once the user accepts, Orbiter routes input/window commands through its private elevated helper and continues seamlessly without restarting Antigravity.
+## Safety, Transparency & Elevated (Admin) Apps
+- Pressing **`Esc` twice within 600 ms** OR **moving your physical mouse >45 px (Human-Takeover)** immediately aborts/yields any running `act` batch and releases all held keys/mouse buttons.
+- **Safety Policy Guardrail (`v1.2.0+`):** Automated input on sensitive apps (password managers like 1Password/Bitwarden/KeePass) or destructive command patterns is blocked by default unless `allow_sensitive: true` is passed after explicit user confirmation.
+- **Full Transparency (`orbiter monitor` / `status(open_monitor=true)`):** Every foreground, background, admin, guide (`annotate`), and blocked action is recorded locally in `~/.orbiter/audit.jsonl` (with sensitive payloads redacted) and viewable live at `http://127.0.0.1:4747`.
+- **Show / Guide Mode (`annotate`):** Highlight a button, region, or `element_id` with a glowing orange spotlight + callout label WITHOUT clicking to guide the user visually.
+- **Automatic UAC Elevation (`v0.6.0+`):** `windows(action="list")` reports `is_elevated: true` on Administrator apps (e.g., iVMS-4200, Task Manager). Orbiter triggers a standard Windows UAC prompt (`runas`) once and routes via an authenticated CSPRNG local Named Pipe (`PIPE_REJECT_REMOTE_CLIENTS`, 5-min idle auto-shutdown).
 - Use `dry_run: true` on `act` whenever you want to verify coordinates without injecting real input.
