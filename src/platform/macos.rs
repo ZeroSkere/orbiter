@@ -292,3 +292,45 @@ pub fn split_view(
         chat_snapshot: None,
     })
 }
+
+/// Scans interactive Accessibility (AXUIElement) controls of the frontmost macOS app,
+/// strictly redacting `AXSecureTextField` (password fields).
+pub fn ax_ui_map() -> Vec<String> {
+    let script = r#"
+        tell application "System Events"
+            set p to first application process whose frontmost is true
+            set out to ""
+            try
+                repeat with el in entire contents of window 1 of p
+                    set r to role of el
+                    if r is in {"AXButton", "AXTextField", "AXCheckBox", "AXPopUpButton", "AXMenuItem", "AXLink", "AXSecureTextField"} then
+                        set nm to ""
+                        if r is "AXSecureTextField" then
+                            set nm to "[password]"
+                        else
+                            try
+                                set nm to title of el
+                            end try
+                            if nm is "" then
+                                try
+                                    set nm to description of el
+                                end try
+                            end if
+                        end if
+                        set {ex, ey} to position of el
+                        set out to out & r & "|" & nm & "|" & ex & "|" & ey & linefeed
+                    end if
+                end repeat
+            end try
+            return out
+        end tell
+    "#;
+    let Ok(out) = Command::new("osascript").args(["-e", script]).output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .take(80)
+        .map(String::from)
+        .collect()
+}

@@ -266,3 +266,34 @@ pub fn split_view(
         chat_snapshot: None,
     })
 }
+
+/// Checks which Linux desktop automation tools are installed for `orbiter doctor`.
+pub fn doctor_summary() -> String {
+    let session = if is_wayland() { "wayland" } else { "x11" };
+    let has = |bin: &str| {
+        Command::new("which")
+            .arg(bin)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+    if is_wayland() {
+        format!(
+            "session={session} grim={} ydotool={} wtype={} wl-copy={}",
+            has("grim"),
+            has("ydotool"),
+            has("wtype"),
+            has("wl-copy")
+        )
+    } else {
+        format!(
+            "session={session} import={} xdotool={} wmctrl={} xclip={}",
+            has("import"),
+            has("xdotool"),
+            has("wmctrl"),
+            has("xclip")
+        )
+    }
+}

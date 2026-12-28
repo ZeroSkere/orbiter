@@ -10,7 +10,10 @@ use std::time::{Duration, Instant};
 use windows::Win32::{
     Foundation::{BOOL, LPARAM, RECT},
     Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW},
-    UI::Input::KeyboardAndMouse::GetKeyboardLayout,
+    UI::{
+        HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+        Input::KeyboardAndMouse::GetKeyboardLayout,
+    },
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -20,6 +23,7 @@ pub struct MonitorInfo {
     pub is_primary: bool,
     pub bounds: [i32; 4],
     pub work_area: [i32; 4],
+    pub dpi_scale: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,6 +106,32 @@ impl SysCtxCache {
             self.last_scan = Some(Instant::now());
         }
     }
+
+    /// Resolves a friendly app name (e.g. `"AnyDesk"`, `"iVMS"`, `"Chrome"`) to its
+    /// exact shortcut or executable path so `windows(action="launch", query=...)` works without paths!
+    pub fn resolve_app_path(&mut self, query: &str) -> Option<AppShortcut> {
+        self.ensure_apps_cached();
+        let ql = query.trim().to_ascii_lowercase();
+        if ql.is_empty() {
+            return None;
+        }
+        // Prefer exact name match first, then prefix, then substring
+        self.apps
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase() == ql)
+            .or_else(|| {
+                self.apps
+                    .iter()
+                    .find(|a| a.name.to_ascii_lowercase().starts_with(&ql))
+            })
+            .or_else(|| {
+                self.apps.iter().find(|a| {
+                    a.name.to_ascii_lowercase().contains(&ql)
+                        || a.path.to_ascii_lowercase().contains(&ql)
+                })
+            })
+            .cloned()
+    }
 }
 
 pub fn filter_apps(apps: &[AppShortcut], query: Option<&str>, limit: usize) -> Vec<AppShortcut> {
@@ -145,12 +175,17 @@ pub fn list_monitors() -> Vec<MonitorInfo> {
                 .unwrap_or(info.szDevice.len());
             let name = String::from_utf16_lossy(&info.szDevice[..name_len]);
             let is_primary = (info.monitorInfo.dwFlags & 1) != 0;
+            let mut dpi_x = 96u32;
+            let mut dpi_y = 96u32;
+            let _ = GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
+            let dpi_scale = ((dpi_x.max(96) as f64 / 96.0) * 100.0).round() / 100.0;
             out.push(MonitorInfo {
                 index: out.len(),
                 name,
                 is_primary,
                 bounds: [rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top],
                 work_area: [wa.left, wa.top, wa.right - wa.left, wa.bottom - wa.top],
+                dpi_scale,
             });
         }
         BOOL(1)
@@ -174,6 +209,7 @@ pub fn list_monitors() -> Vec<MonitorInfo> {
             is_primary: true,
             bounds: sb,
             work_area: [wx, wy, ww, wh],
+            dpi_scale: 1.0,
         });
     }
     monitors
@@ -189,6 +225,7 @@ pub fn list_monitors() -> Vec<MonitorInfo> {
         is_primary: true,
         bounds: sb,
         work_area: [wx, wy, ww, wh],
+        dpi_scale: 1.0,
     }]
 }
 

@@ -80,6 +80,7 @@ struct DxgiState {
     staging: Option<ID3D11Texture2D>,
     width: u32,
     height: u32,
+    output_index: u32,
 }
 
 struct CachedJpeg {
@@ -103,7 +104,7 @@ pub struct CaptureEngine {
 impl CaptureEngine {
     pub fn new(max_width: u32) -> Self {
         #[cfg(windows)]
-        let dxgi = init_dxgi().ok();
+        let dxgi = init_dxgi(0).ok();
         Self {
             #[cfg(windows)]
             dxgi,
@@ -111,6 +112,28 @@ impl CaptureEngine {
             last_jpeg: None,
             resizer: Resizer::new(),
             max_width: max_width.clamp(640, 2560),
+        }
+    }
+
+    /// Switches DXGI capture to a specific monitor index (0 = primary, 1 = secondary, ...).
+    pub fn select_monitor(&mut self, output_index: u32) -> bool {
+        #[cfg(windows)]
+        {
+            if self.dxgi.as_ref().map(|d| d.output_index) == Some(output_index) {
+                return true;
+            }
+            if let Ok(new_dxgi) = init_dxgi(output_index) {
+                self.dxgi = Some(new_dxgi);
+                self.last_frame = None;
+                self.last_jpeg = None;
+                return true;
+            }
+            false
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = output_index;
+            false
         }
     }
 
@@ -361,7 +384,8 @@ impl CaptureEngine {
                     Err(e) => {
                         // Access lost (e.g. UAC / display mode change): try re-init once, else fall back to GDI.
                         if e.to_string().contains("ACCESS_LOST") {
-                            self.dxgi = init_dxgi().ok();
+                            let idx = dxgi.output_index;
+                            self.dxgi = init_dxgi(idx).ok();
                         }
                     }
                 }
@@ -427,7 +451,7 @@ fn primary_screen_size() -> (u32, u32) {
 }
 
 #[cfg(windows)]
-fn init_dxgi() -> Result<DxgiState> {
+fn init_dxgi(output_index: u32) -> Result<DxgiState> {
     unsafe {
         let mut device: Option<ID3D11Device> = None;
         let mut context: Option<ID3D11DeviceContext> = None;
@@ -447,7 +471,7 @@ fn init_dxgi() -> Result<DxgiState> {
 
         let dxgi_device: IDXGIDevice = device.cast()?;
         let adapter: IDXGIAdapter = dxgi_device.GetAdapter()?;
-        let output = adapter.EnumOutputs(0)?;
+        let output = adapter.EnumOutputs(output_index)?;
         let output1: IDXGIOutput1 = output.cast()?;
         let duplication = output1.DuplicateOutput(&device)?;
         let desc = output.GetDesc()?;
@@ -461,6 +485,7 @@ fn init_dxgi() -> Result<DxgiState> {
             staging: None,
             width,
             height,
+            output_index,
         })
     }
 }
@@ -518,13 +543,11 @@ fn grab_dxgi_frame(state: &mut DxgiState) -> Result<Option<RawFrame>> {
             let mut rgb = vec![0u8; w * h * 3];
             for y in 0..h {
                 let row = &src[y * pitch..y * pitch + w * 4];
-                let dst = &mut rgb[y * w * 3..(y + 1) * w * 3];
-                for x in 0..w {
-                    let s = x * 4;
-                    let d = x * 3;
-                    dst[d] = row[s + 2];     // R
-                    dst[d + 1] = row[s + 1]; // G
-                    dst[d + 2] = row[s];     // B
+                let dst_row = &mut rgb[y * w * 3..(y + 1) * w * 3];
+                for (px, out) in row.chunks_exact(4).zip(dst_row.chunks_exact_mut(3)) {
+                    out[0] = px[2]; // R
+                    out[1] = px[1]; // G
+                    out[2] = px[0]; // B
                 }
             }
 

@@ -221,6 +221,7 @@ fn tool_definitions() -> Value {
                     "som": { "type": "boolean", "description": "Draw numbered Set-of-Marks overlays [1]..[N] for interactive controls in the active window (default false)." },
                     "ui_map": { "type": "boolean", "description": "Include compact interactive UI element table in the text response (default false; auto-true when som=true)." },
                     "full_screen": { "type": "boolean", "description": "Capture full screen even when split_view is active (default false: auto-crops to target app to cut vision tokens in half)." },
+                    "monitor": { "type": "integer", "description": "Optional 0-based monitor index for multi-monitor DXGI capture (0=primary, 1=secondary, ...)." },
                     "hwnd": { "type": "integer", "description": "Optional target window handle for background PrintWindow capture (captures an occluded window behind other apps without stealing focus!)." },
                     "background": { "type": "boolean", "description": "Capture the specified hwnd in background mode via PrintWindow without interrupting the user's active app (default false; auto-true when hwnd is set)." },
                     "skip_if_unchanged": { "type": "boolean", "description": "Skip sending an image if screen hash is identical to the previous capture (default false)." },
@@ -269,6 +270,7 @@ fn tool_definitions() -> Value {
                     "som_after": { "type": "boolean", "description": "Include Set-of-Marks overlay on the post-action screenshot (default false)." },
                     "hud": { "type": "boolean", "description": "Show live click-through action HUD pill, custom ORBITER cursor badge, and click ripple animations (default true)." },
                     "fast": { "type": "boolean", "description": "Skip smooth cursor animations & inter-step pacing for raw max speed (default false: smooth watchable animations)." },
+                    "uia_direct": { "type": "boolean", "description": "Try ultra-fast (<3ms) direct Windows UI Automation InvokePattern/TogglePattern/ValuePattern for clicks & typing before falling back to mouse/keyboard (default false)." },
                     "background": { "type": "boolean", "description": "Execute actions in TRUE BACKGROUND MODE against target_hwnd via Win32 PostMessageW & PrintWindow — never moves the user's mouse, never touches clipboard, never steals focus from apps like WhatsApp Web!" },
                     "target_hwnd": { "type": "integer", "description": "Target window handle (from windows(action=list)) for background=true execution. Coordinates (x,y) are window-local from observe(hwnd=...)." },
                     "allow_sensitive": { "type": "boolean", "description": "Explicitly override Orbiter's safety policy guardrail after user confirmation (default false)." },
@@ -307,6 +309,7 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "hwnd": { "type": "integer", "description": "Optional target window handle (defaults to foreground window)." },
                     "query": { "type": "string", "description": "Optional case-insensitive filter (supports '|' OR, e.g. 'execute|new query') to return only matching controls and save ~90% tokens." },
+                    "read_text": { "type": "boolean", "description": "Extract structured visible text from editors, data grids (SSMS/Excel), and dialogs via UIA without OCR (redacts passwords; default false)." },
                     "max_elements": { "type": "integer", "description": "Max controls to return (default 80, max 200)." },
                     "max_depth": { "type": "integer", "description": "Max UIA tree depth (default 8, max 12)." }
                 }
@@ -385,6 +388,9 @@ fn dispatch_tool(state: &mut OrbiterState, name: &str, args: Value) -> Result<Ve
 }
 
 fn tool_observe(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
+    if let Some(mon) = args.get("monitor").and_then(|v| v.as_u64()) {
+        state.capture.select_monitor(mon as u32);
+    }
     let quality = args.get("quality").and_then(|v| v.as_u64()).unwrap_or(72) as u8;
     let som = args.get("som").and_then(|v| v.as_bool()).unwrap_or(false);
     let include_ui = args.get("ui_map").and_then(|v| v.as_bool()).unwrap_or(som);
@@ -546,6 +552,10 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
         .unwrap_or(false);
     let hud = args.get("hud").and_then(|v| v.as_bool()).unwrap_or(true);
     let fast = args.get("fast").and_then(|v| v.as_bool()).unwrap_or(false);
+    let uia_direct = args
+        .get("uia_direct")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let target_hwnd = args
         .get("target_hwnd")
         .and_then(|v| v.as_i64())
@@ -630,7 +640,7 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
             state.overlay.show_action(label);
         }
 
-        let step_desc = execute_single_action(state, act, dry_run, animate)?;
+        let step_desc = execute_single_action(state, act, dry_run, animate, uia_direct)?;
         if !dry_run && matches!(act.kind.as_str(), "move" | "click" | "double_click" | "right_click" | "drag") {
             expected_cursor = Some(input::cursor_position());
         }
@@ -1007,6 +1017,7 @@ fn execute_single_action(
     act: &ActionItem,
     dry_run: bool,
     hud: bool,
+    uia_direct: bool,
 ) -> Result<String> {
     let fg_elevated = !dry_run
         && !elevate::is_current_process_elevated()
@@ -1019,6 +1030,11 @@ fn execute_single_action(
             let (lx, ly) = resolve_target_xy(state, act)?;
             let (px, py) = state.capture.logical_to_physical(lx, ly);
             if !dry_run {
+                if uia_direct && act.kind == "click" {
+                    if let Ok(pat) = state.uia.invoke_at(px, py) {
+                        return Ok(format!("uia_direct({pat}) logical=({lx},{ly})"));
+                    }
+                }
                 let use_elev = fg_elevated || (!elevate::is_current_process_elevated() && input::window_at_point_is_elevated(px, py));
                 if use_elev {
                     state.elevated.ensure_connected()?;
@@ -1046,6 +1062,11 @@ fn execute_single_action(
                 _ => (MouseButton::Left, 1),
             };
             if !dry_run {
+                if uia_direct && act.kind == "click" {
+                    if let Ok(pat) = state.uia.invoke_at(px, py) {
+                        return Ok(format!("uia_direct({pat}) logical=({lx},{ly})"));
+                    }
+                }
                 let use_elev = fg_elevated
                     || (!elevate::is_current_process_elevated()
                         && input::window_at_point_is_elevated(px, py));
@@ -1124,6 +1145,14 @@ fn execute_single_action(
             let text = act.text.as_deref().ok_or_else(|| anyhow!("type requires text"))?;
             let use_clip = act.via_clipboard.unwrap_or(text.len() > 80);
             if !dry_run {
+                if uia_direct {
+                    if let Ok((lx, ly)) = resolve_target_xy(state, act) {
+                        let (px, py) = state.capture.logical_to_physical(lx, ly);
+                        if state.uia.set_value_at(px, py, text).is_ok() {
+                            return Ok(format!("uia_direct(ValuePattern) {} chars", text.len()));
+                        }
+                    }
+                }
                 if fg_elevated {
                     state.elevated.ensure_connected()?;
                 }
@@ -1325,31 +1354,48 @@ fn tool_windows(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
             })
         }
         "launch" => {
-            let cmd = args
-                .get("command")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow!("launch requires command"))?;
             let cmd_args: Vec<String> = args
                 .get("args")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
-            match input::launch_app(cmd, &cmd_args) {
-                Ok(pid) => json!({ "status": "launched", "command": cmd, "pid": pid }),
-                Err(e) => {
-                    let is_740 = e
-                        .downcast_ref::<std::io::Error>()
-                        .and_then(|ioe| ioe.raw_os_error())
-                        == Some(740);
-                    if is_740 {
-                        if state.elevated.is_active() {
-                            let pid = state.elevated.launch_app(cmd, &cmd_args)?;
-                            json!({ "status": "launched_elevated", "command": cmd, "pid": pid })
+            // Support launching by friendly name (`query: "AnyDesk"`) OR explicit `command`
+            let (resolved_cmd, resolved_name) = if let Some(c) = args.get("command").and_then(|v| v.as_str()) {
+                (c.to_string(), None)
+            } else if let Some(q) = args.get("query").and_then(|v| v.as_str()) {
+                if let Some(app) = state.sysctx.resolve_app_path(q) {
+                    (app.path, Some(app.name))
+                } else {
+                    (q.to_string(), None)
+                }
+            } else {
+                return Err(anyhow!("launch requires either 'command' or 'query' (e.g. query='AnyDesk')"));
+            };
+
+            if resolved_cmd.to_ascii_lowercase().ends_with(".lnk")
+                || resolved_cmd.to_ascii_lowercase().ends_with(".appref-ms")
+            {
+                let st = elevate::open_shell_target(&resolved_cmd, &cmd_args)?;
+                json!({ "status": st, "command": resolved_cmd, "app_name": resolved_name })
+            } else {
+                match input::launch_app(&resolved_cmd, &cmd_args) {
+                    Ok(pid) => json!({ "status": "launched", "command": resolved_cmd, "app_name": resolved_name, "pid": pid }),
+                    Err(e) => {
+                        let is_740 = e
+                            .downcast_ref::<std::io::Error>()
+                            .and_then(|ioe| ioe.raw_os_error())
+                            == Some(740);
+                        if is_740 {
+                            if state.elevated.is_active() {
+                                let pid = state.elevated.launch_app(&resolved_cmd, &cmd_args)?;
+                                json!({ "status": "launched_elevated", "command": resolved_cmd, "pid": pid })
+                            } else {
+                                elevate::launch_elevated_via_uac(&resolved_cmd, &cmd_args)?;
+                                json!({ "status": "launched_elevated_uac", "command": resolved_cmd })
+                            }
                         } else {
-                            elevate::launch_elevated_via_uac(cmd, &cmd_args)?;
-                            json!({ "status": "launched_elevated_uac", "command": cmd })
+                            let st = elevate::open_shell_target(&resolved_cmd, &cmd_args)?;
+                            json!({ "status": st, "command": resolved_cmd, "app_name": resolved_name })
                         }
-                    } else {
-                        return Err(e);
                     }
                 }
             }
@@ -1414,6 +1460,17 @@ fn tool_windows(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
 fn tool_ui_map(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
     let hwnd = args.get("hwnd").and_then(|v| v.as_i64()).map(|v| v as isize);
     let query = args.get("query").and_then(|v| v.as_str());
+    let read_text = args
+        .get("read_text")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if read_text {
+        let text = state.uia.read_window_text(hwnd, 4000)?;
+        return Ok(vec![json!({
+            "type": "text",
+            "text": text
+        })]);
+    }
     let max_elements = args
         .get("max_elements")
         .and_then(|v| v.as_u64())
@@ -1620,6 +1677,7 @@ fn tool_status(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
         "chat_restored": chat_restored,
         "audit_log": policy::audit_log_path().to_string_lossy(),
         "monitor_url": monitor_url,
+        "stt_backend": crate::voice::detect_stt_backend(),
         "display": {
             "physical": [pw, ph],
             "logical": [lw, lh],

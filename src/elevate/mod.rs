@@ -163,6 +163,43 @@ pub fn is_pid_elevated(_pid: u32) -> bool {
     false
 }
 
+/// Opens a shortcut (`.lnk`), executable, or document via Windows `ShellExecuteW("open")`.
+/// Automatically falls back to `"runas"` (UAC) if Windows returns `ERROR_ELEVATION_REQUIRED`.
+#[cfg(windows)]
+pub fn open_shell_target(target: &str, args: &[String]) -> Result<&'static str> {
+    let verb = to_wide("open");
+    let file = to_wide(target);
+    let params_str = args.join(" ");
+    let params = to_wide(&params_str);
+    let rc = unsafe {
+        ShellExecuteW(
+            HWND::default(),
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            if params_str.is_empty() {
+                PCWSTR::null()
+            } else {
+                PCWSTR(params.as_ptr())
+            },
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = rc.0 as isize;
+    if code > 32 {
+        return Ok("launched_shell");
+    }
+    // Retry via UAC if access denied / elevation required
+    launch_elevated_via_uac(target, args)?;
+    Ok("launched_elevated_uac")
+}
+
+#[cfg(not(windows))]
+pub fn open_shell_target(target: &str, args: &[String]) -> Result<&'static str> {
+    let _ = input::launch_app(target, args)?;
+    Ok("launched")
+}
+
 /// Launch an executable via Windows UAC (`ShellExecuteW` with `"runas"` verb).
 /// Shows the standard Windows UAC consent prompt to the user.
 #[cfg(windows)]

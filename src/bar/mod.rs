@@ -47,6 +47,52 @@ pub fn dispatch_instruction(text: &str) -> Result<String> {
         return Ok(fast_result);
     }
 
+    // Direct Antigravity ConversationService API dispatch when available (zero clipboard touch!)
+    if let (Ok(addr), Ok(csrf)) = (
+        std::env::var("ANTIGRAVITY_LS_ADDRESS"),
+        std::env::var("ANTIGRAVITY_CSRF_TOKEN"),
+    ) {
+        if !addr.is_empty() && !csrf.is_empty() {
+            let url = format!("http://{addr}/product.v1.ConversationService/CreateConversation");
+            let body = serde_json::json!({
+                "title": format!("Orbiter: {}", trimmed.chars().take(42).collect::<String>()),
+                "model": "flash",
+                "prompt": [{ "text": trimmed }]
+            })
+            .to_string();
+            if let Ok(mut child) = std::process::Command::new("curl")
+                .args([
+                    "-sS",
+                    "-X",
+                    "POST",
+                    "-H",
+                    "Content-Type: application/json",
+                    "-H",
+                    "Connect-Protocol-Version: 1",
+                    "-H",
+                    &format!("x-antigravity-csrf-token: {csrf}"),
+                    "--data-binary",
+                    "@-",
+                    &url,
+                ])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    use std::io::Write;
+                    let _ = stdin.write_all(body.as_bytes());
+                }
+                if let Ok(st) = child.wait() {
+                    if st.success() {
+                        return Ok("dispatched directly to Antigravity ConversationService".into());
+                    }
+                }
+            }
+        }
+    }
+
     // Copy to clipboard so it is immediately ready & never lost
     let _ = input::clipboard_set(trimmed);
 

@@ -4,19 +4,25 @@ use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
-use windows::Win32::{
-    Foundation::HWND,
-    System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED},
-    UI::{
-        Accessibility::{
-            CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTreeWalker,
-            IUIAutomationValuePattern, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
-            UIA_ComboBoxControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
-            UIA_HyperlinkControlTypeId, UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId,
-            UIA_RadioButtonControlTypeId, UIA_SliderControlTypeId, UIA_TabItemControlTypeId,
-            UIA_TreeItemControlTypeId, UIA_ValuePatternId,
+use windows::{
+    core::BSTR,
+    Win32::{
+        Foundation::{HWND, POINT},
+        System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED},
+        UI::{
+            Accessibility::{
+                CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
+                IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
+                IUIAutomationTreeWalker, IUIAutomationValuePattern, UIA_ButtonControlTypeId,
+                UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_DataItemControlTypeId,
+                UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId,
+                UIA_InvokePatternId, UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId,
+                UIA_RadioButtonControlTypeId, UIA_SelectionItemPatternId, UIA_SliderControlTypeId,
+                UIA_TabItemControlTypeId, UIA_TextControlTypeId, UIA_TogglePatternId,
+                UIA_TreeItemControlTypeId, UIA_ValuePatternId,
+            },
+            WindowsAndMessaging::GetForegroundWindow,
         },
-        WindowsAndMessaging::GetForegroundWindow,
     },
 };
 
@@ -197,6 +203,160 @@ impl UiaEngine {
         {
             let _ = (capture, target_hwnd, max_elements, max_depth);
             Err(anyhow!("UI Automation is Windows-only"))
+        }
+    }
+
+    /// Directly invokes a button/checkbox/tab/item at physical `(phys_x, phys_y)` via UIA
+    /// (`InvokePattern` / `TogglePattern` / `SelectionItemPattern`) in `<3 ms` without moving the mouse!
+    pub fn invoke_at(&self, phys_x: i32, phys_y: i32) -> Result<&'static str> {
+        #[cfg(windows)]
+        {
+            let auto = self
+                .automation
+                .as_ref()
+                .ok_or_else(|| anyhow!("UI Automation not initialized"))?;
+            unsafe {
+                let el = auto.ElementFromPoint(POINT { x: phys_x, y: phys_y })?;
+                if let Ok(inv) = el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
+                    inv.Invoke()?;
+                    return Ok("InvokePattern");
+                }
+                if let Ok(tog) = el.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
+                    tog.Toggle()?;
+                    return Ok("TogglePattern");
+                }
+                if let Ok(sel) =
+                    el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+                {
+                    sel.Select()?;
+                    return Ok("SelectionItemPattern");
+                }
+                Err(anyhow!("element does not support Invoke/Toggle/SelectionItem"))
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (phys_x, phys_y);
+            Err(anyhow!("UIA direct invoke is Windows-only"))
+        }
+    }
+
+    /// Directly sets text in an input control at `(phys_x, phys_y)` via `ValuePattern::SetValue`
+    /// without moving the cursor or touching the clipboard.
+    pub fn set_value_at(&self, phys_x: i32, phys_y: i32, text: &str) -> Result<()> {
+        #[cfg(windows)]
+        {
+            let auto = self
+                .automation
+                .as_ref()
+                .ok_or_else(|| anyhow!("UI Automation not initialized"))?;
+            unsafe {
+                let el = auto.ElementFromPoint(POINT { x: phys_x, y: phys_y })?;
+                let vp = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)?;
+                vp.SetValue(&BSTR::from(text))?;
+                Ok(())
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (phys_x, phys_y, text);
+            Err(anyhow!("UIA SetValue is Windows-only"))
+        }
+    }
+
+    /// Extracts structured visible text from the target (or foreground) window — editors,
+    /// SSMS/Excel data grids, labels, modal dialogs — without OCR (strictly skipping `IsPassword`).
+    pub fn read_window_text(&self, target_hwnd: Option<isize>, max_chars: usize) -> Result<String> {
+        #[cfg(windows)]
+        {
+            let auto = self
+                .automation
+                .as_ref()
+                .ok_or_else(|| anyhow!("UI Automation not initialized"))?;
+            let hwnd = match target_hwnd {
+                Some(h) => HWND(h as *mut core::ffi::c_void),
+                None => unsafe { GetForegroundWindow() },
+            };
+            if hwnd.0.is_null() {
+                return Err(anyhow!("no window available"));
+            }
+            let root = unsafe { auto.ElementFromHandle(hwnd)? };
+            let walker = unsafe { auto.ControlViewWalker()? };
+            let mut chunks = Vec::new();
+            let mut total = 0usize;
+            let limit = max_chars.clamp(200, 12_000);
+            walk_text_tree(&walker, &root, 0, 10, limit, &mut total, &mut chunks);
+            Ok(chunks.join("\n"))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (target_hwnd, max_chars);
+            Err(anyhow!("UIA text extraction is Windows-only"))
+        }
+    }
+}
+
+#[cfg(windows)]
+fn walk_text_tree(
+    walker: &IUIAutomationTreeWalker,
+    node: &IUIAutomationElement,
+    depth: usize,
+    max_depth: usize,
+    max_chars: usize,
+    total_chars: &mut usize,
+    out: &mut Vec<String>,
+) {
+    if depth > max_depth || *total_chars >= max_chars {
+        return;
+    }
+    unsafe {
+        if node.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false) {
+            return;
+        }
+        if !node.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false) {
+            if let Ok(ct) = node.CurrentControlType() {
+                #[allow(non_upper_case_globals)]
+                let interesting = matches!(
+                    ct,
+                    UIA_TextControlTypeId
+                        | UIA_EditControlTypeId
+                        | UIA_DocumentControlTypeId
+                        | UIA_DataItemControlTypeId
+                        | UIA_ListItemControlTypeId
+                );
+                if interesting {
+                    let val = node
+                        .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                        .ok()
+                        .and_then(|vp| vp.CurrentValue().ok())
+                        .map(|b| b.to_string())
+                        .filter(|s| !s.trim().is_empty());
+                    let text = val.or_else(|| {
+                        node.CurrentName()
+                            .ok()
+                            .map(|b| b.to_string())
+                            .filter(|s| !s.trim().is_empty())
+                    });
+                    if let Some(t) = text {
+                        let clean = t.trim();
+                        if !clean.is_empty() && out.last().map(|l| l.as_str()) != Some(clean) {
+                            *total_chars += clean.len() + 1;
+                            out.push(clean.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        if depth == max_depth || *total_chars >= max_chars {
+            return;
+        }
+        let mut child = walker.GetFirstChildElement(node).ok();
+        while let Some(c) = child {
+            walk_text_tree(walker, &c, depth + 1, max_depth, max_chars, total_chars, out);
+            if *total_chars >= max_chars {
+                break;
+            }
+            child = walker.GetNextSiblingElement(&c).ok();
         }
     }
 }

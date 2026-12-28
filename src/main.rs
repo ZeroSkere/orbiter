@@ -9,6 +9,7 @@ mod platform;
 mod safety;
 mod sysctx;
 mod uia;
+mod voice;
 
 use anyhow::{anyhow, Result};
 use std::env;
@@ -127,6 +128,15 @@ fn main() -> Result<()> {
             }
             let status = bar::dispatch_instruction(&prompt)?;
             println!("{status}");
+            Ok(())
+        }
+        "transcribe" => {
+            let wav_path = rest
+                .first()
+                .ok_or_else(|| anyhow!("transcribe requires a WAV file path: orbiter transcribe audio.wav"))?;
+            let bytes = fs::read(wav_path)?;
+            let transcript = voice::transcribe_wav(&bytes)?;
+            println!("{transcript}");
             Ok(())
         }
         "context" => {
