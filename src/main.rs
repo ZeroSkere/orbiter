@@ -130,6 +130,29 @@ fn main() -> Result<()> {
             println!("{status}");
             Ok(())
         }
+        "voice" => {
+            let mut max_secs: f32 = 10.0;
+            let auto_run = rest.iter().any(|a| a == "--run");
+            let mut j = 0;
+            while j < rest.len() {
+                if rest[j] == "--max-secs" {
+                    j += 1;
+                    if let Some(v) = rest.get(j) {
+                        max_secs = v.parse()?;
+                    }
+                }
+                j += 1;
+            }
+            eprintln!("Listening via {} (speak now, stops automatically on silence)...", voice::detect_stt_backend());
+            let wav = voice::record_mic_wav(max_secs, 1200)?;
+            let transcript = voice::transcribe_wav(&wav)?;
+            println!("{transcript}");
+            if auto_run && !transcript.trim().is_empty() {
+                let status = bar::dispatch_instruction(&transcript)?;
+                eprintln!("-> {status}");
+            }
+            Ok(())
+        }
         "transcribe" => {
             let wav_path = rest
                 .first()
@@ -185,9 +208,11 @@ fn print_help() {
 Usage: orbiter [--max-width N] <COMMAND>\n\n\
 Commands:\n  \
 mcp      Start Stdio MCP server (default)\n  \
-bar      Launch floating Skydive-style Voice & Text Command Bar (Ctrl+Shift+Space) [--voice]\n  \
-monitor  Open live Activity & Transparency Panel showing all foreground/background actions [--port 4747]\n  \
-ask      Send a one-shot instruction (0-token local fast-cmd or dispatch to Antigravity)\n  \
+bar        Launch floating Skydive-style Voice & Text Command Bar (Ctrl+Shift+Space) [--voice]\n  \
+monitor    Open live Activity & Transparency Panel showing all foreground/background actions [--port 4747]\n  \
+voice      Record from default mic with VAD silence detection and transcribe [--max-secs 10] [--run]\n  \
+transcribe Transcribe a WAV file via Gemini Audio API or local whisper-cli\n  \
+ask        Send a one-shot instruction (0-token local fast-cmd or dispatch to Antigravity)\n  \
 context  Inspect OS monitors, keyboard layout, folders, and installed apps [--apps query]\n  \
 doctor   Check display, capture backend, UI Automation, and kill-switch\n  \
 bench    Benchmark capture, SIMD resize, JPEG encode, and UI Automation [--runs N] [--quality Q]\n  \

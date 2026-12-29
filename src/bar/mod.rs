@@ -135,11 +135,15 @@ const HOTKEY_ID: i32 = 4201;
 #[cfg(windows)]
 static EDIT_HWND: AtomicIsize = AtomicIsize::new(0);
 #[cfg(windows)]
+static MIC_BTN_HWND: AtomicIsize = AtomicIsize::new(0);
+#[cfg(windows)]
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 #[cfg(windows)]
 static DARK_BRUSH: AtomicIsize = AtomicIsize::new(0);
 #[cfg(windows)]
 static BAR_VISIBLE: AtomicBool = AtomicBool::new(true);
+#[cfg(windows)]
+static RECORDING_VOICE: AtomicBool = AtomicBool::new(false);
 
 /// Launches the native floating Skydive-style Voice & Text Command Bar.
 /// Toggle anytime with `Ctrl+Shift+Space`. Click `Mic` (or press `Win+H`) for live voice dictation,
@@ -231,6 +235,7 @@ pub fn run_command_bar(start_voice: bool) -> Result<()> {
             hinst,
             None,
         )?;
+        MIC_BTN_HWND.store(btn_mic.0 as isize, Ordering::SeqCst);
         SendMessageW(btn_mic, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
 
         let btn_send = CreateWindowExW(
@@ -266,7 +271,7 @@ pub fn run_command_bar(start_voice: bool) -> Result<()> {
 
         if start_voice {
             std::thread::sleep(std::time::Duration::from_millis(120));
-            let _ = input::press_hotkey(&["win".into(), "h".into()]);
+            trigger_voice_capture();
         }
 
         let mut msg = MSG::default();
@@ -313,6 +318,46 @@ pub fn run_command_bar(_start_voice: bool) -> Result<()> {
         println!("  -> {status}");
     }
     Ok(())
+}
+
+#[cfg(windows)]
+unsafe fn trigger_voice_capture() {
+    let backend = crate::voice::detect_stt_backend();
+    if backend == "win-dictation" || backend == "none" {
+        let _ = input::press_hotkey(&["win".into(), "h".into()]);
+        return;
+    }
+    if RECORDING_VOICE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let mic_ptr = MIC_BTN_HWND.load(Ordering::SeqCst);
+    if mic_ptr != 0 {
+        let _ = SetWindowTextW(HWND(mic_ptr as *mut core::ffi::c_void), w!("Rec..."));
+    }
+    std::thread::spawn(move || {
+        let transcript = crate::voice::record_mic_wav(10.0, 1200)
+            .and_then(|wav| crate::voice::transcribe_wav(&wav));
+        unsafe {
+            if let Ok(text) = transcript {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    let edit_ptr = EDIT_HWND.load(Ordering::SeqCst);
+                    if edit_ptr != 0 {
+                        let wide: Vec<u16> = trimmed.encode_utf16().chain(std::iter::once(0)).collect();
+                        let _ = SetWindowTextW(
+                            HWND(edit_ptr as *mut core::ffi::c_void),
+                            windows::core::PCWSTR(wide.as_ptr()),
+                        );
+                    }
+                }
+            }
+            let mic_ptr = MIC_BTN_HWND.load(Ordering::SeqCst);
+            if mic_ptr != 0 {
+                let _ = SetWindowTextW(HWND(mic_ptr as *mut core::ffi::c_void), w!("Mic"));
+            }
+        }
+        RECORDING_VOICE.store(false, Ordering::SeqCst);
+    });
 }
 
 #[cfg(windows)]
@@ -367,7 +412,7 @@ unsafe extern "system" fn bar_wnd_proc(
             if id == ID_BTN_MIC {
                 let edit_hwnd = HWND(EDIT_HWND.load(Ordering::SeqCst) as *mut core::ffi::c_void);
                 let _ = SetFocus(edit_hwnd);
-                let _ = input::press_hotkey(&["win".into(), "h".into()]);
+                trigger_voice_capture();
                 return LRESULT(0);
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
