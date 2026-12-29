@@ -18,9 +18,10 @@ jobs:
           - os: windows-latest
             artifact: orbiter-windows-x64.exe
             bin: target/release/orbiter.exe
-          - os: macos-15
+          - os: macos-15-intel
+            target: aarch64-apple-darwin
             artifact: orbiter-macos-arm64
-            bin: target/release/orbiter
+            bin: target/aarch64-apple-darwin/release/orbiter
           - os: macos-15-intel
             artifact: orbiter-macos-x64
             bin: target/release/orbiter
@@ -32,8 +33,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --all-targets
-      - run: cargo build --release
+        with:
+          targets: ${{ matrix.target }}
+      - name: Run tests
+        if: matrix.target == ''
+        run: cargo test --all-targets
+      - name: Build release binary
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.target }}" ]; then
+            cargo build --release --target "${{ matrix.target }}"
+          else
+            cargo build --release
+          fi
       - name: Rename release artifact
         shell: bash
         run: cp "${{ matrix.bin }}" "${{ matrix.artifact }}"
