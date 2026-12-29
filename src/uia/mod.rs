@@ -1,7 +1,9 @@
 use crate::capture::{CaptureEngine, LogicalRect, SomTag};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, Instant};
+#[cfg(windows)]
+use std::time::Duration;
+use std::time::Instant;
 
 #[cfg(windows)]
 use windows::{

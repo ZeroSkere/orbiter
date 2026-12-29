@@ -1,5 +1,9 @@
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::Sender;
+#[cfg(windows)]
+use std::sync::mpsc;
+#[cfg(windows)]
 use std::thread;
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]

@@ -1,7 +1,7 @@
 {
   "name": "orbiter-antigravity",
-  "version": "0.2.0",
-  "description": "One-command installer for Orbiter — ultra-lightweight Rust computer-use MCP plugin for Antigravity",
+  "version": "2.0.0",
+  "description": "One-command installer for Orbiter — ultra-lightweight native Rust computer-use MCP engine for Antigravity, Codex CLI & OpenCode",
   "license": "MIT",
   "repository": {
     "type": "git",

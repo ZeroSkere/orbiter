@@ -1,7 +1,9 @@
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::process::{Command, Stdio};
+#[cfg(windows)]
 use std::thread;
+#[cfg(windows)]
 use std::time::Duration;
 
 #[cfg(windows)]
@@ -1525,7 +1527,7 @@ pub fn window_at_point_is_elevated(_phys_x: i32, _phys_y: i32) -> bool {
 pub fn resolve_window_public(hwnd_val: Option<isize>, query: Option<&str>) -> Result<WindowInfo> {
     let wins = list_windows();
     if let Some(h) = hwnd_val {
-        if let Some(w) = wins.into_iter().find(|w| w.hwnd == h) {
+        if let Some(w) = wins.iter().find(|w| w.hwnd == h).cloned() {
             return Ok(w);
         }
     }
@@ -1579,6 +1581,7 @@ pub fn restore_chat_if_maximized(_snap: WindowSnapshot) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn parse_common_vks() {
         assert_eq!(parse_vk("enter").unwrap(), VK_RETURN);

@@ -4,6 +4,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
+#[cfg(windows)]
 use std::thread;
 use std::time::{Duration, Instant};
 

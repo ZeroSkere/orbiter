@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
+#[cfg(windows)]
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};

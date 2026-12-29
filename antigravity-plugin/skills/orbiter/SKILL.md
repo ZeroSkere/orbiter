@@ -34,21 +34,24 @@ Orbiter is a native Rust MCP server (`orbiter.exe`) engineered to minimize LLM r
      ```
    - `observe_after: true` (default) returns the resulting screenshot in the exact same turn.
 
-2. **Use `wait_change` instead of long blind `sleep`s.**
+2. **Use `wait_change` and `wait_element` instead of long blind `sleep`s.**
    - `wait_change` polls a sub-millisecond frame hash and returns the moment the UI updates.
+   - `wait_element` waits until a matching UI Automation control appears (`query` / `role`) before continuing the batch.
 
 3. **Token-saving rules (60–75% fewer tokens):**
    - When `split_view` is active, `observe` and `act(observe_after=true)` automatically crop screenshots to ONLY the controlled app (`crop_logical`), cutting vision tokens in half while keeping the app 2× sharper.
-   - Use `ui_map(query="execute|new query")` instead of dumping all 80 controls (~35 tokens instead of ~1,200).
+   - Use `ui_map(query="execute|new query")` instead of dumping all 80 controls (~35 tokens instead of ~1,200). Use `ui_map(read_text=true)` to extract structured text/tables without OCR.
+   - Prefer `act` with `element_id` + `uia_direct: true` (`v2.0+`) for `<3 ms` direct UI Automation pattern execution (`Invoke`/`Toggle`/`SelectionItem`/`Value`) without moving the pointer.
    - Set `observe_after: false` on `act` when you only need clipboard output (`Ctrl+A` → `Ctrl+C` → `clipboard(action="get")`).
    - Use `skip_if_unchanged: true` on polling `observe` calls.
 
-4. **Use `observe(region=...)` for precision zoom.**
+4. **Use `observe(region=...)` and `observe(monitor=N)` for precision zoom & multi-monitor.**
    - When reading small text or icons, request a high-res crop of `[x, y, width, height]` rather than guessing.
+   - Pass `monitor: N` to capture a specific display on multi-monitor setups (discover monitor indices and `dpi_scale` via `system_context`).
 
 5. **Use `system_context` & `windows` for instant OS awareness and app control.**
    - Call `system_context(app_query="ssms|ivms|chrome")` to discover exact user shortcuts, installed apps, multi-monitor layout, keyboard language, and folders without guessing paths.
-   - Prefer `windows(action="focus", query="...")` or `windows(action="launch", command="...")` over clicking taskbar icons.
+   - Prefer `windows(action="focus", query="...")` or `windows(action="launch", query="AnyDesk")` (resolves Start Menu / Desktop `.lnk` by name) over clicking taskbar icons.
 
 6. **Use `background: true` (`v1.1.0+`) when the user does NOT want to be interrupted.**
    - Pass `hwnd` to `observe(hwnd=<id>, background=true)` and `target_hwnd` to `act(target_hwnd=<id>, background=true, actions=[...])`.
