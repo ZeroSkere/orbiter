@@ -315,17 +315,22 @@ pub fn force_foreground(hwnd: HWND) -> bool {
 
 /// Smooth 60 FPS ease-in-out cubic pointer glide (~240-310ms) so the user visibly watches
 /// the custom ORBITER cursor glide naturally across the desktop.
+/// Returns `Ok(true)` if the glide completed, or `Ok(false)` if interrupted immediately
+/// by physical human mouse/keyboard takeover or `Esc × 2`.
 #[cfg(windows)]
-pub fn mouse_move_smooth<F>(to_x: i32, to_y: i32, mut on_step: F) -> Result<()>
+pub fn mouse_move_smooth<F>(to_x: i32, to_y: i32, mut on_step: F) -> Result<bool>
 where
     F: FnMut(i32, i32),
 {
+    if crate::safety::is_human_intervening() {
+        return Ok(false);
+    }
     let (from_x, from_y) = cursor_position();
     let dist = (((to_x - from_x) as f64).hypot((to_y - from_y) as f64)) as i32;
     if dist < 10 {
         mouse_move(to_x, to_y)?;
         on_step(to_x, to_y);
-        return Ok(());
+        return Ok(true);
     }
 
     let steps: u32 = if dist > 350 {
@@ -336,6 +341,9 @@ where
         14
     };
     for i in 1..=steps {
+        if crate::safety::is_human_intervening() {
+            return Ok(false);
+        }
         let t = i as f64 / steps as f64;
         // Ease-in-out cubic: graceful acceleration and smooth landing
         let eased = if t < 0.5 {
@@ -349,7 +357,7 @@ where
         on_step(cx, cy);
         thread::sleep(Duration::from_millis(14));
     }
-    Ok(())
+    Ok(!crate::safety::is_human_intervening())
 }
 
 #[cfg(windows)]
@@ -1395,13 +1403,16 @@ pub fn mouse_move(phys_x: i32, phys_y: i32) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-pub fn mouse_move_smooth<F>(to_x: i32, to_y: i32, mut on_step: F) -> Result<()>
+pub fn mouse_move_smooth<F>(to_x: i32, to_y: i32, mut on_step: F) -> Result<bool>
 where
     F: FnMut(i32, i32),
 {
+    if crate::safety::is_human_intervening() {
+        return Ok(false);
+    }
     mouse_move(to_x, to_y)?;
     on_step(to_x, to_y);
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(not(windows))]

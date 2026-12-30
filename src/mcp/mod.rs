@@ -612,10 +612,16 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
     let animate = hud && !fast;
 
     state.kill_switch.reset();
+    let _batch_guard = if !dry_run {
+        Some(state.kill_switch.begin_agent_batch())
+    } else {
+        None
+    };
     let t_batch = Instant::now();
     let mut executed = Vec::with_capacity(actions.len());
     let mut aborted = false;
     let mut yielded_to_user = false;
+    let mut takeover_reason: Option<&'static str> = None;
     let mut expected_cursor: Option<(i32, i32)> = None;
 
     for (idx, act) in actions.iter().enumerate() {
@@ -623,12 +629,19 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
             aborted = true;
             break;
         }
-        // Skydive-style Human-Takeover Interrupt: if the human physically moved the mouse >45px, yield immediately!
+        // Hardware-level Human-Takeover Interrupt: physical mouse move (>=18px), click, scroll, or keyboard
         if !dry_run {
+            if let Some(reason) = state.kill_switch.takeover_reason() {
+                yielded_to_user = true;
+                takeover_reason = Some(reason);
+                crate::safety::release_all_inputs();
+                break;
+            }
             if let Some((ex, ey)) = expected_cursor {
                 let (cx, cy) = input::cursor_position();
-                if ((cx - ex) as f64).hypot((cy - ey) as f64) > 45.0 {
+                if ((cx - ex) as f64).hypot((cy - ey) as f64) > 25.0 {
                     yielded_to_user = true;
+                    takeover_reason = Some("cursor_displacement");
                     crate::safety::release_all_inputs();
                     break;
                 }
@@ -641,6 +654,18 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
         }
 
         let step_desc = execute_single_action(state, act, dry_run, animate, uia_direct)?;
+        if !dry_run && state.kill_switch.is_aborted() {
+            aborted = true;
+            break;
+        }
+        if !dry_run {
+            if let Some(reason) = state.kill_switch.takeover_reason() {
+                yielded_to_user = true;
+                takeover_reason = Some(reason);
+                crate::safety::release_all_inputs();
+                break;
+            }
+        }
         if !dry_run && matches!(act.kind.as_str(), "move" | "click" | "double_click" | "right_click" | "drag") {
             expected_cursor = Some(input::cursor_position());
         }
@@ -685,11 +710,13 @@ fn tool_act(state: &mut OrbiterState, args: Value) -> Result<Vec<Value>> {
     if yielded_to_user {
         state.overlay.hide();
         state.overlay_active = false;
+        let reason_tag = takeover_reason.unwrap_or("physical_input");
         return Ok(vec![json!({
             "type": "text",
             "text": serde_json::to_string(&json!({
                 "status": "yielded_to_user",
-                "reason": "Human mouse movement detected (>45px) — yielded control immediately",
+                "trigger": reason_tag,
+                "reason": format!("Human activity detected ({reason_tag}) — yielded control immediately"),
                 "executed": executed,
                 "batch_ms": batch_ms
             }))?
@@ -1041,7 +1068,9 @@ fn execute_single_action(
                 }
                 if hud {
                     let ov = state.overlay.clone();
-                    input::mouse_move_smooth(px, py, |cx, cy| ov.move_ring(cx, cy, false))?;
+                    if !input::mouse_move_smooth(px, py, |cx, cy| ov.move_ring(cx, cy, false))? {
+                        return Ok("interrupted_by_user".into());
+                    }
                     if use_elev {
                         state.elevated.mouse_move(px, py)?;
                     }
@@ -1075,8 +1104,13 @@ fn execute_single_action(
                 }
                 if hud {
                     let ov = state.overlay.clone();
-                    input::mouse_move_smooth(px, py, |cx, cy| ov.move_ring(cx, cy, false))?;
+                    if !input::mouse_move_smooth(px, py, |cx, cy| ov.move_ring(cx, cy, false))? {
+                        return Ok("interrupted_by_user".into());
+                    }
                     state.overlay.move_ring(px, py, true);
+                }
+                if crate::safety::is_human_intervening() {
+                    return Ok("interrupted_by_user".into());
                 }
                 if use_elev {
                     state.elevated.mouse_click(px, py, btn, clicks)?;
@@ -1084,7 +1118,13 @@ fn execute_single_action(
                     input::mouse_click(px, py, btn, clicks)?;
                 }
                 if hud {
-                    thread::sleep(Duration::from_millis(260));
+                    // Interruptible settle pause so human activity stops the batch right away
+                    for _ in 0..10 {
+                        if crate::safety::is_human_intervening() {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(26));
+                    }
                 }
             }
             Ok(format!("{} logical=({lx},{ly}) phys=({px},{py})", act.kind))
